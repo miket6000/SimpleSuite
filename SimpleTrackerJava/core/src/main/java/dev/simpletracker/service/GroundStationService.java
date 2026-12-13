@@ -132,12 +132,22 @@ public final class GroundStationService {
 
             Rsp info = send(V2Protocol.OP_INFO);
             if (info == null) {
+                // do not leak an open port / OPERATIONAL session: the
+                // provider would show DISCONNECTED while the port stays open
                 log.error("INFO after HELLO failed");
+                session.markDisconnected();
+                transport.closePort();
                 return null;
             }
             Rsp subs = send(V2Protocol.OP_SUBS_READ);
             log.serial("> SUBS_READ rows=" + (subs != null && subs.payload().length > 0
                     ? subs.payload()[0] & 0xFF : "?"));
+            if (subs == null) {
+                log.error("SUBS_READ after HELLO failed");
+                session.markDisconnected();
+                transport.closePort();
+                return null;
+            }
             return groundStationUid;
         } catch (Exception e) {
             log.error("Connect failed: " + e);

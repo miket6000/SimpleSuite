@@ -4,6 +4,7 @@ import dev.simpletracker.logic.TelemetryTracker;
 import dev.simpletracker.logic.v2.V2Events;
 import dev.simpletracker.model.ChannelPreset;
 import dev.simpletracker.model.DiscoveredDevice;
+import dev.simpletracker.model.GpsFix;
 import dev.simpletracker.model.LoraConfig;
 import dev.simpletracker.model.Setting;
 import dev.simpletracker.model.TelemetryModel;
@@ -150,7 +151,18 @@ public final class TrackerProvider {
     private void handleEvent(GroundStationService.DeviceEvent event) {
         // all device events render on the state-machine thread
         executor.execute(() -> {
-            if (!(event.event() instanceof Object render) || render == null) {
+            // one malformed event must not kill the state task
+            try {
+                renderEvent(event.event());
+            } catch (RuntimeException e) {
+                log.error("Event render failed: " + e);
+            }
+            notifyListeners();
+        });
+    }
+
+    private void renderEvent(Object render) {
+            if (render == null) {
                 return;
             }
             if (render instanceof dev.simpletracker.logic.v2.V2Events.Discovered d) {
@@ -167,13 +179,20 @@ public final class TrackerProvider {
             } else if (render instanceof dev.simpletracker.logic.v2.V2Events.PairStatus ps) {
                 handlePairStatus(ps.uid(), ps.statusCode());
             } else if (render instanceof dev.simpletracker.logic.v2.V2Events.Telemetry t) {
-                tracker.updateRemote(t.fix(), t.rssi(), t.uid());
-                if (state == TrackerState.PAIRING) {
-                    // first telemetry confirms the pair even without EVT_PAIR_STATUS
-                    transition(TrackerState.TRACKING);
-                    selectedRemoteUID = t.uid();
-                    startVoltageTimer();
+                // only the selected (or in-flight pair target) uid renders
+                // into the single telemetry slot; a stray device-side row
+                // must not flip tiles or "confirm" an unrelated pair
+                if (t.uid().equals(selectedRemoteUID)) {
+                    tracker.updateRemote(t.fix(), t.rssi(), t.uid());
+                    if (state == TrackerState.PAIRING) {
+                        // first telemetry confirms the pair even without EVT_PAIR_STATUS
+                        transition(TrackerState.TRACKING);
+                        startVoltageTimer();
+                    }
                 }
+            } else if (render instanceof GpsFix fix) {
+                // EVT_LOCAL_FIX decodes to a bare GpsFix (V2Events.parse)
+                tracker.setLocalFix(fix);
             } else if (render instanceof dev.simpletracker.logic.v2.V2Events.Voltage v) {
                 log.info("Battery " + v.uid() + ": " + v.mv() + " mV (RSSI "
                         + v.rssi() + ")");
@@ -190,8 +209,6 @@ public final class TrackerProvider {
                         + " dropped (last seq " + ov.lastEvtSeq() + ") - resyncing");
                 tracker.markOffline();
             }
-            notifyListeners();
-        });
     }
 
     private void handlePairStatus(String uid, int statusCode) {
@@ -240,6 +257,16 @@ public final class TrackerProvider {
                 return;
             }
             caps = gs.caps();
+
+            // GAP L: with CAP_LOCAL_FIX_STREAM the GS's own GPS streams as
+            // EVT_LOCAL_FIX behind the uid=0 pseudo-row (spec 4.8 flags
+            // bit 1) - this is what feeds the map's local marker and the
+            // distance/bearing/elevation tiles.
+            if (gs.capsHas(V2Protocol.CAP_LOCAL_FIX_STREAM)) {
+                log.serial(gs.subscribe("00000000", 0x02)
+                        ? "> SUBSCRIBE uid=0 LOCAL_FIX_STREAM (OK)"
+                        : "> SUBSCRIBE uid=0 LOCAL_FIX_STREAM rejected");
+            }
 
             settings.loadFromDevice();
             transition(TrackerState.IDLE);
@@ -389,6 +416,13 @@ public final class TrackerProvider {
             if (uid != null && !discovered.containsKey(uid)) {
                 return;
             }
+            String previous = selectedRemoteUID;
+            if (uid == null && previous != null && isConnected()) {
+                // unsubscribe the device-side row BEFORE dropping the local
+                // reference (uidBytes(null) would throw inside this task and
+                // wedge the state thread)
+                gs.unsubscribe(previous);
+            }
             selectedRemoteUID = uid;
             notifyListeners();
 
@@ -407,7 +441,6 @@ public final class TrackerProvider {
             } else if (uid == null && isConnected()) {
                 stopVoltageTimer();
                 tracker.resetRemoteTracking();
-                gs.unsubscribe(selectedRemoteUID);
                 transition(TrackerState.IDLE);
             }
             notifyListeners();

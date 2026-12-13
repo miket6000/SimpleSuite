@@ -95,6 +95,27 @@ class TrackerProviderV2Test {
         return out;
     }
 
+    private static byte[] gpsPacket() {
+        java.nio.ByteBuffer b = java.nio.ByteBuffer.allocate(19)
+                .order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        b.putInt(12 * 3600 + 34 * 60 + 56);   // time_s
+        b.putInt(453212345);                  // lat raw
+        b.putInt(1744654321);                 // lon raw
+        b.putShort((short) 120);              // alt m
+        b.putShort((short) 41);               // geoid dm
+        b.put((byte) 9);                      // sats
+        b.put((byte) 12);                     // hdop x10
+        b.put((byte) 1);                      // flags: fix
+        return b.array();
+    }
+
+    private static byte[] evtLocalFix() {
+        byte[] out = new byte[1 + 19];
+        out[0] = (byte) V2Protocol.EVT_LOCAL_FIX;
+        System.arraycopy(gpsPacket(), 0, out, 1, 19);
+        return out;
+    }
+
     private static byte[] uidBytes(String uidHex) {
         byte[] out = new byte[4];
         for (int i = 0; i < 4; i++) {
@@ -209,6 +230,48 @@ class TrackerProviderV2Test {
             return !c.provider.isRemoteOnline();
         }, 10_000);
         assertFalse(c.provider.isRemoteOnline());
+        c.provider.dispose();
+    }
+
+    @Test
+    void localFixStreamsAndRendersIntoTelemetry() {
+        Connected c = connect();   // connect() now subscribes uid=0 flags=2
+        FakeV2Device fake = c.fake;
+        fake.queueFrame(V2Protocol.TYPE_EVT, 20, evtLocalFix());
+        await(() -> {
+            fake.pump();
+            return c.provider.telemetry() != null
+                    && c.provider.telemetry().localFix() != null;
+        }, 10_000);
+        dev.simpletracker.model.GpsFix f = c.provider.telemetry().localFix();
+        assertEquals(Boolean.TRUE, f.hasFix());
+        // 45°32.12345' = 45 + 32.12345/60 = 45.53539083...
+        assertEquals(45.5353908, f.latitude(), 1e-5);
+        assertEquals(174.7757201, f.longitude(), 1e-5);
+        assertEquals(120.0, f.altitude(), 1e-9);
+        assertEquals(9, f.numSatellites());
+        c.provider.dispose();
+    }
+
+    @Test
+    void telemetryFromUnselectedUidDoesNotRender() {
+        Connected c = connect();
+        FakeV2Device fake = c.fake;
+        // a device-side row we never selected streams telemetry: the single
+        // slot must NOT adopt it (no fix confirmed, no tiles flip)
+        fake.queueFrame(V2Protocol.TYPE_EVT, 30, evtTelemetry("00001111"));
+        try {
+            Thread.sleep(300);   // let the event land
+        } catch (InterruptedException ignored) {
+        }
+        fake.pump();
+        try {
+            Thread.sleep(300);
+        } catch (InterruptedException ignored) {
+        }
+        fake.pump();
+        assertNull(c.provider.telemetry());
+        assertEquals(TrackerState.IDLE, c.provider.state());
         c.provider.dispose();
     }
 }

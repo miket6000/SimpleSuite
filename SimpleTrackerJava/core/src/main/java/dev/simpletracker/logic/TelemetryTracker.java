@@ -69,10 +69,13 @@ public final class TelemetryTracker {
     }
 
     private void updateTelemetry() {
-        if (remoteId == null) {
+        if (remoteId == null && localFix == null) {
             latest = null;
             return;
         }
+        // GAP L: a lone local fix must still surface - the map's local
+        // marker reads telemetry().localFix() and the firmware streams it
+        // (EVT_LOCAL_FIX) with or without a remote subscription
 
         Double verticalVelocity = null;
         Double distance = null;

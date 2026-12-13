@@ -103,9 +103,12 @@ public final class V2Session {
         executor.execute(() -> {
             rxBuffer.write(data, 0, data.length);
             byte[] all = rxBuffer.toByteArray();
+            long dropsBefore = codec.drops();
             List<Frame> frames = codec.feed(all, 0, all.length);
             rxBuffer.reset();
-            if (codec.drops() > 0) {
+            // fire on the delta only — the counter is cumulative, so a
+            // >0 check would spam every future batch after the first drop
+            if (codec.drops() > dropsBefore) {
                 malformedListener.run();
             }
             for (Frame f : frames) {

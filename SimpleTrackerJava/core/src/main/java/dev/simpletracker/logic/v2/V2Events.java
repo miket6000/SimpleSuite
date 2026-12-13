@@ -41,8 +41,10 @@ public final class V2Events {
                         new DiscoveryDone(p[0] & 0xFF);
                 case V2Protocol.EVT_PAIR_STATUS ->
                         new PairStatus(uid4(p, 0), p[4] & 0xFF, (byte) p[5]);
-                case V2Protocol.EVT_TELEMETRY ->
-                        new Telemetry(uid4(p, 0), (byte) p[4],
+                // spec 6.1: [uid u32][rssi i8][19 B GpsPacket] = 24 B after
+                // the ev byte; a wrong length is a device bug, not "no fix"
+                case V2Protocol.EVT_TELEMETRY -> p.length != 24 ? null
+                        : new Telemetry(uid4(p, 0), (byte) p[4],
                                 GpsPacketCodec.decode(p, 5));
                 case V2Protocol.EVT_VOLTAGE ->
                         new Voltage(uid4(p, 0), u16(p, 4), (byte) p[6]);
@@ -53,7 +55,9 @@ public final class V2Events {
                         new Offline(uid4(p, 0), u16(p, 4));
                 case V2Protocol.EVT_OVERFLOW ->
                         new Overflow(u16(p, 0), u16(p, 2));
-                case V2Protocol.EVT_LOCAL_FIX -> GpsPacketCodec.decode(p, 0);
+                // [19 B GpsPacket] after the ev byte; wrong length = drop
+                case V2Protocol.EVT_LOCAL_FIX -> p.length != 19 ? null
+                        : GpsPacketCodec.decode(p, 0);
                 default -> null;
             };
         } catch (RuntimeException e) {
