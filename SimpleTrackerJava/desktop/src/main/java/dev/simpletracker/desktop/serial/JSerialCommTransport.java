@@ -32,6 +32,10 @@ public final class JSerialCommTransport implements SerialTransport {
     private volatile Runnable doneListener;
 
     private SerialPort port;
+    /** PORT_DISCONNECTED latches once — jSerialComm keeps firing it after
+     *  the device is gone, which would otherwise spin the callback forever. */
+    private final java.util.concurrent.atomic.AtomicBoolean doneFired =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
 
     // ------------------------------------------------------------------ wiring
 
@@ -113,6 +117,7 @@ public final class JSerialCommTransport implements SerialTransport {
         if (found == null) {
             return false;
         }
+        doneFired.set(false);
         try {
             found.setBaudRate(baudRate);
             found.setNumDataBits(8);
@@ -141,9 +146,21 @@ public final class JSerialCommTransport implements SerialTransport {
                     if (event.getEventType() == SerialPort.LISTENING_EVENT_DATA_AVAILABLE) {
                         drain(found);
                     } else if (event.getEventType() == SerialPort.LISTENING_EVENT_PORT_DISCONNECTED) {
-                        Runnable cb = doneListener;
-                        if (cb != null) {
-                            cb.run();
+                        // fire once, then stop listening and release the port
+                        if (doneFired.compareAndSet(false, true)) {
+                            try {
+                                found.removeDataListener();
+                            } catch (RuntimeException ignored) {
+                            }
+                            try {
+                                found.closePort();
+                            } catch (RuntimeException ignored) {
+                            }
+                            port = null;
+                            Runnable cb = doneListener;
+                            if (cb != null) {
+                                cb.run();
+                            }
                         }
                     }
                 }
