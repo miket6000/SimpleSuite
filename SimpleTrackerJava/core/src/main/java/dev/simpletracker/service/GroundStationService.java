@@ -150,7 +150,14 @@ public final class GroundStationService {
             }
             return groundStationUid;
         } catch (Exception e) {
+            // any unexpected throw mid-sequence must not leak an open port
+            // in OPERATIONAL state (the provider would show DISCONNECTED)
             log.error("Connect failed: " + e);
+            session.markDisconnected();
+            try {
+                transport.closePort();
+            } catch (RuntimeException ignored) {
+            }
             return null;
         }
     }

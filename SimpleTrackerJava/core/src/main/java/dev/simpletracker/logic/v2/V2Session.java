@@ -152,6 +152,15 @@ public final class V2Session {
     /**
      * Queue one command; blocks the caller until the terminal response or
      * the 5 s budget expires. Returns null on timeout / session down.
+     *
+     * <p>Contract: <b>never call this (or any other blocking
+     * {@code GroundStationService} op) from the session executor</b> —
+     * from an {@code EventListener}/{@code DebugListener} callback, or any
+     * code running on the transport/session threads. The response is
+     * delivered by that same single-thread executor; a synchronous call
+     * from it deadlocks until the 5 s budget expires. Block only from the
+     * application's own state/UI threads (TrackerProvider re-marshals
+     * events onto its own executor for exactly this reason).
      */
     public Rsp send(int opcode, byte[] payload) {
         if (state == State.DISCONNECTED) return null;
