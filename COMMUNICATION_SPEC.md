@@ -1,3 +1,10 @@
+> **SUPERSEDED — HISTORICAL DOCUMENT.** The device speaks the v2 binary
+> protocol only (USB since the Phase-2 cutover, air since Phase 3); the
+> single live spec is `COMMUNICATION_SPEC_V2.md` in the SimpleTracker
+> (firmware) repo, `docs/COMMUNICATION_SPEC_V2.md`. A v1 tracker and a v2
+> ground station are incompatible on air. This v1 copy is retained for
+> history only — the SimpleTrackerJava app implements the v2 protocol.
+>
 # Ground Station USB Communication Specification
 
 This document describes the USB serial protocol used by the PC application to communicate with a SimpleTracker module acting as a Ground Station. It is intended to be a complete reference for implementing the PC-side software.

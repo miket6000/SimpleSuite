@@ -19,7 +19,9 @@ deployed on Windows, Linux, macOS, and Android without the Flutter toolchain.
 ## Reference sources
 
 - Original Flutter app: `SimpleTracker/lib/` (logic, models, services, provider)
-  and `SimpleTracker/docs/COMMUNICATION_SPEC.md` (serial protocol).
+  and `docs/COMMUNICATION_SPEC_V2.md` in the SimpleTracker (firmware)
+  repo — the v2 binary protocol (the v1 ASCII spec copies in this repo
+  are superseded).
 - Faithful TypeScript port with tests: `SimpleTrackerWeb/src/`
   (`logic/*.test.ts` are the behavioral spec for the Java port).
 - Real serial capture for replay tests: `SimpleTracker/tracker_2026-03-16_20-49-30.log`.
@@ -92,7 +94,7 @@ SimpleTrackerJava/
 - Notifications leave the executor via `Platform.runLater`; never block the
   FX thread.
 
-## Serial protocol notes (COMMUNICATION_SPEC §2)
+## Serial protocol notes (V2 spec §4; the v1 ASCII spec copies in this repo are superseded)
 
 - `\n`-terminated ASCII commands; responses have no trailing newline.
 - 115200 baud, 8N1. `UID`, `SCAN`, `D`, `PAIR`, `T`, `R`, `L`, `C`,
