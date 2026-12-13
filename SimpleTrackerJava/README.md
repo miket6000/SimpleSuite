@@ -45,43 +45,44 @@ matching tools.
 ## Features
 
 - **Overview** - ground-station connect/disconnect, live device discovery
-  (`SCAN`/`D`), telemetry tiles (fix, altitude, distance, bearing, RSSI, packet
+  (6 s window), telemetry tiles (fix, altitude, distance, bearing, RSSI, packet
   age, online status).
 - **Map** - custom slippy-map (OSM / Satellite / Terrain layers, fractional
   zoom, pan/zoom, local & tracker markers, distance/bearing overlay), disk-tile
   cache with a 30-day stale policy, seamless layer switching (previous imagery
   stays visible while new tiles load), QR link to the tracker position +
   "Open in Browser".
-- **Channel Scan** - sweeps the 24 channel presets, lists hits by RSSI, and
-  lets you adopt a tracker straight into tracking.
 - **Settings** - channel preset dropdown, per-setting rows (spread factor,
   bandwidth, coding rate, power, mode dropdowns; raw frequency / over-current
-  / preamble fields), unsaved-change highlighting, upload-to-device and
-  factory reset.
-- **Serial Connection** - live log terminal with command entry (command
-  history via arrow keys) and file logging under `~/.simpletracker/logs`.
+  / preamble fields), unsaved-change highlighting, upload-to-device
+  (volatile in v2 — the device has no settings persistence yet).
+- **Serial Connection** - live log terminal (DBG frames stream here after
+  DEBUG_MODE) and file logging under `~/.simpletracker/logs`.
 
 ## Serial protocol
 
-Implements `docs/COMMUNICATION_SPEC.md`: 115200 8N1, `\n`-terminated
-commands (`UID SCAN D PAIR C R L GET/SET REBOOT FACTORY`), 5 s command
-timeout, deduped `R` polls, cooperative 1 s tracking loop.
+Implements `docs/COMMUNICATION_SPEC_V2.md`: the binary v2 USB protocol over
+115200 8N1 USB CDC (VID `0xcafe` / PID `0x4000`). Frames are
+`A5 5A | type | len u16 | seq u16 | payload | CRC16-CCITT-FALSE (LE)`;
+commands are one-in-flight with a 5 s response budget, and async `EVT_*`
+frames (discovery, pair status, telemetry, offline, voltage, overflow,
+local fix) stream independently of the command SEQ. The v1 ASCII command
+protocol (`UID SCAN D PAIR ...`) is retired.
 
 ## Tests
 
-- Unit tests mirror the TypeScript port (`SimpleTrackerWeb/src/logic`) with
-  one deliberate divergence: `TelemetryTracker` keeps telemetry `null` until a
-  remote ID is seen (Flutter behavior).
-- `TrackerProvider` integration tests drive a scripted fake serial device
-  through connect, discovery, pairing, tracking and channel scan.
-- `TrackerReplayTest` replays a real capture
-  (`../SimpleTracker/tracker_2026-03-16_20-49-30.log`) and verifies the Java
-  state machine reproduces the same auto-connect/discovery/pair/track session.
+- Unit tests cover the V2 codec (`V2FrameCodec`/`V2Crc`/`GpsPacketCodec`,
+  spec Appendix A vectors), the session (`HELLO` gating, 5 s budget,
+  `RSP_ERR` mapping, event-counter dispatch), the provider state machine
+  (connect, discover, subscribe, pair-timeout, telemetry, offline) and the
+  settings load/upload paths — all against a scripted byte-raw fake device.
+- `TrackerProvider` integration tests drive a scripted fake v2 device
+  through connect, discovery, pairing and tracking.
 
 ## Threading
 
 - **FX thread** - all UI.
-- **State-machine executor** - single thread owns all provider/serial work;
-  long poll loops are cooperative (each step re-schedules itself).
-- **Serial read thread** - jSerialComm's thread feeds a 50 ms-flush line
-  buffer; parsed responses are dispatched back to the executor.
+- **State-machine executor** - single thread owns all provider work; event
+  callbacks from the session are marshalled onto it.
+- **Serial read thread** - jSerialComm's thread hands raw bytes to the
+  session, which frames them on its own executor (V2 framing + CRC).
