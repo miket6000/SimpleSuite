@@ -3,11 +3,9 @@ package dev.simpletracker.desktop.serial;
 import com.fazecast.jSerialComm.SerialPort;
 import com.fazecast.jSerialComm.SerialPortDataListener;
 import com.fazecast.jSerialComm.SerialPortEvent;
-import dev.simpletracker.platform.LineFramer;
 import dev.simpletracker.platform.SerialDeviceInfo;
 import dev.simpletracker.platform.SerialTransport;
 
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
@@ -15,10 +13,12 @@ import java.util.function.Consumer;
 /**
  * Desktop {@link SerialTransport} backed by jSerialComm.
  *
- * <p>Incoming bytes are decoded as UTF-8 (malformed tolerated) and framed into
- * complete lines by {@link LineFramer} before being handed to
- * {@code onDataReceived}. Port names are presented as full device paths on
- * Unix ({@code /dev/ttyACM0}) and {@code COMx} on Windows.
+ * <p>Raw byte transport (Phase 6.2): incoming bytes are handed to
+ * {@code onDataReceived} unframed — V2 framing lives in
+ * {@code V2FrameCodec}. DTR/RTS are asserted explicitly after open: the
+ * firmware gates transmission on {@code tud_cdc_n_connected()}, which is
+ * DTR-driven. Port names are presented as full device paths on Unix
+ * ({@code /dev/ttyACM0}) and {@code COMx} on Windows.
  */
 public final class JSerialCommTransport implements SerialTransport {
 
@@ -27,16 +27,7 @@ public final class JSerialCommTransport implements SerialTransport {
     /** Maximum bytes jSerialComm delivers per event; we drain up to 4KiB. */
     private static final int MAX_READ_BYTES = 4096;
 
-    private final LineFramer framer = new LineFramer(this::emitLine);
-
-    private void emitLine(String line) {
-        Consumer<String> cb = listener;
-        if (cb != null) {
-            cb.accept(line);
-        }
-    }
-
-    private volatile Consumer<String> listener;
+    private volatile Consumer<byte[]> listener;
     private volatile Consumer<Object> errorListener;
     private volatile Runnable doneListener;
 
@@ -45,7 +36,7 @@ public final class JSerialCommTransport implements SerialTransport {
     // ------------------------------------------------------------------ wiring
 
     @Override
-    public void onDataReceived(Consumer<String> listener) {
+    public void onDataReceived(Consumer<byte[]> listener) {
         this.listener = listener;
     }
 
@@ -108,7 +99,6 @@ public final class JSerialCommTransport implements SerialTransport {
 
     @Override
     public void flushInputBuffer() {
-        framer.reset();
         if (port != null) {
             try {
                 port.flushIOBuffers();
@@ -133,6 +123,11 @@ public final class JSerialCommTransport implements SerialTransport {
             if (!found.openPort()) {
                 return false;
             }
+            // Explicit DTR/RTS assertion: the firmware gates TX on
+            // tud_cdc_n_connected() (DTR-driven). jSerialComm's defaults
+            // happen to work, but make it contract-visible.
+            found.setDTR();
+            found.setRTS();
 
             boolean registered = found.addDataListener(new SerialPortDataListener() {
                 @Override
@@ -180,7 +175,10 @@ public final class JSerialCommTransport implements SerialTransport {
             int read = p.readBytes(buffer, toRead);
             if (read > 0) {
                 byte[] data = read == toRead ? buffer : java.util.Arrays.copyOf(buffer, read);
-                framer.feed(decode(data));
+                Consumer<byte[]> cb = listener;
+                if (cb != null) {
+                    cb.accept(data);
+                }
             }
         } catch (RuntimeException e) {
             Consumer<Object> err = errorListener;
@@ -190,13 +188,8 @@ public final class JSerialCommTransport implements SerialTransport {
         }
     }
 
-    private static String decode(byte[] data) {
-        return new String(data, StandardCharsets.UTF_8);
-    }
-
     @Override
     public void closePort() {
-        framer.reset();
         if (port != null) {
             try {
                 port.removeDataListener();
@@ -211,10 +204,9 @@ public final class JSerialCommTransport implements SerialTransport {
     }
 
     @Override
-    public void send(String data) {
+    public void send(byte[] data) {
         if (port != null && port.isOpen()) {
-            byte[] bytes = data.getBytes(StandardCharsets.UTF_8);
-            if (port.writeBytes(bytes, bytes.length) < 0) {
+            if (port.writeBytes(data, data.length) < 0) {
                 Consumer<Object> err = errorListener;
                 if (err != null) {
                     err.accept(new IllegalStateException("Port write failed"));
@@ -231,7 +223,6 @@ public final class JSerialCommTransport implements SerialTransport {
     @Override
     public void dispose() {
         closePort();
-        framer.dispose();
     }
 
     // ------------------------------------------------------------------ helpers

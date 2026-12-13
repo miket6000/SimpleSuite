@@ -120,8 +120,10 @@ public final class SettingsView extends BorderPane {
 
         resetButton.getStyleClass().add("button-danger");
         resetButton.setOnAction(e -> {
-            provider.factoryReset();
-            statusLabel.setText("Factory reset requested.");
+            // Phase 6.5: FACTORY is NOT_SUPPORTED in v2 (caps bit 2 = 0);
+            // settings are volatile.
+            statusLabel.setText("Factory reset is not supported in v2 "
+                    + "(settings are volatile).");
         });
 
         spinner.setPrefSize(16, 16);

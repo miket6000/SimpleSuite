@@ -2,126 +2,70 @@ package dev.simpletracker.logic;
 
 import dev.simpletracker.model.GpsFix;
 import dev.simpletracker.model.TelemetryModel;
-import dev.simpletracker.model.TrackerData.LocalResponse;
-import dev.simpletracker.model.TrackerData.RemoteResponse;
-import dev.simpletracker.model.TrackerData.RemoteUIDResponse;
 
 import java.time.Duration;
 import java.time.Instant;
 
 /**
- * Derives live telemetry from local and remote GPS updates and detects when the
- * remote tracker goes offline. Ported from {@code lib/logic/telemetry_tracker.dart}.
+ * Derives live telemetry from remote EVT_TELEMETRY updates and the local
+ * EVT_LOCAL_FIX stream (Phase 6.3 event renders). The v1 duplicate-response
+ * offline heuristic is replaced by the firmware's EVT_OFFLINE event.
  */
 public final class TelemetryTracker {
 
-    private static final int OFFLINE_THRESHOLD = 3;   // identical responses before offline
-    private static final int ONLINE_TIMEOUT_SECONDS = 5;
+    private static final long OFFLINE_AFTER_MS = 10_000;  // firmware EVT_OFFLINE cadence
 
     private GpsFix remoteFix;
-    private GpsFix localFix;
     private GpsFix lastRemoteFix;
+    private GpsFix localFix;
     private String remoteId;
     private int rssi;
     private TelemetryModel latest;
     private boolean lastPacketHadFix;
+    private Instant lastRemotePacket;
+    private boolean remoteOnline;
 
-    private String lastRemoteResponse;
-    private int identicalResponseCount;
-    private Instant lastUniqueRemotePacketTime;
+    public synchronized TelemetryModel telemetry() { return latest; }
+    public synchronized GpsFix remoteFix() { return remoteFix; }
+    public synchronized GpsFix localFix() { return localFix; }
+    public synchronized boolean lastPacketHadFix() { return lastPacketHadFix; }
+    public synchronized Instant lastRemotePacketTime() { return lastRemotePacket; }
+    public synchronized boolean isRemoteOnline() { return remoteOnline; }
 
-    public synchronized TelemetryModel telemetry() {
-        return latest;
-    }
-
-    public synchronized GpsFix remoteFix() {
-        return remoteFix;
-    }
-
-    public synchronized GpsFix localFix() {
-        return localFix;
-    }
-
-    public synchronized boolean lastPacketHadFix() {
-        return lastPacketHadFix;
-    }
-
-    public synchronized Instant lastUniqueRemotePacketTime() {
-        return lastUniqueRemotePacketTime;
-    }
-
-    /**
-     * True if the remote tracker is currently online (receiving new responses).
-     * False if we've seen the same response repeated too many times, haven't
-     * received any packets yet, or the last unique packet is older than 5 s.
-     */
-    public synchronized boolean isRemoteOnline() {
-        if (lastRemoteResponse == null) {
-            return false;
-        }
-        if (identicalResponseCount >= OFFLINE_THRESHOLD) {
-            return false;
-        }
-        if (lastUniqueRemotePacketTime != null
-                && Duration.between(lastUniqueRemotePacketTime, Instant.now()).getSeconds()
-                        > ONLINE_TIMEOUT_SECONDS) {
-            return false;
-        }
-        return true;
-    }
-
-    public synchronized void updateRemoteUid(RemoteUIDResponse data) {
-        remoteId = data.remoteId();
-        rssi = data.rssi();
-        // No GPS fix in this packet, but rebuild telemetry so RSSI updates in the UI.
-        if (remoteFix != null) {
-            updateTelemetry();
-        }
-    }
-
-    /** Track whether we're getting new remote responses or seeing duplicates. */
-    private void trackRemoteResponse(RemoteResponse data) {
-        GpsFix fix = data.fix();
-        String responseHash = data.remoteId() + "|" + fix.latitude() + "|" + fix.longitude()
-                + "|" + fix.altitude() + "|" + fix.timestamp() + "|" + data.rssi();
-
-        if (responseHash.equals(lastRemoteResponse)) {
-            identicalResponseCount++;
-        } else {
-            lastRemoteResponse = responseHash;
-            identicalResponseCount = 0;
-            lastUniqueRemotePacketTime = Instant.now();
-        }
-    }
-
-    public synchronized void updateRemote(RemoteResponse data) {
-        // Track response freshness
-        trackRemoteResponse(data);
-
-        // Always update RSSI/ID
-        remoteId = data.remoteId();
-        rssi = data.rssi();
-
-        boolean hasFix = Boolean.TRUE.equals(data.fix().hasFix());
+    /** EVT_TELEMETRY render (spec §6.1): [uid][rssi][19 B packet]. */
+    public synchronized void updateRemote(GpsFix fix, int rssi, String uid) {
+        remoteId = uid;
+        this.rssi = rssi;
+        boolean hasFix = Boolean.TRUE.equals(fix.hasFix());
         lastPacketHadFix = hasFix;
         if (hasFix) {
             lastRemoteFix = remoteFix;
-            remoteFix = data.fix();
+            remoteFix = fix;
         }
-
+        lastRemotePacket = Instant.now();
+        remoteOnline = true;
         updateTelemetry();
     }
 
-    public synchronized void updateLocal(LocalResponse data) {
-        localFix = data.fix();
+    /** EVT_OFFLINE render: the firmware decides (10 s silence). */
+    public synchronized void markOffline() {
+        remoteOnline = false;
+        updateTelemetry();
+    }
+
+    /** EVT_LOCAL_FIX render. */
+    public synchronized void setLocalFix(GpsFix fix) {
+        localFix = fix;
         updateTelemetry();
     }
 
     /** Reset remote tracking state (called on disconnect). */
     public synchronized void resetRemoteTracking() {
-        lastRemoteResponse = null;
-        identicalResponseCount = 0;
-        lastUniqueRemotePacketTime = null;
+        remoteFix = null;
+        lastRemoteFix = null;
+        remoteId = null;
+        remoteOnline = false;
+        updateTelemetry();
     }
 
     private void updateTelemetry() {
@@ -139,8 +83,7 @@ public final class TelemetryTracker {
             long dtMs = 0;
             if (remoteFix.timestamp() != null) {
                 Instant base = lastRemoteFix.timestamp() != null
-                        ? lastRemoteFix.timestamp()
-                        : Instant.EPOCH;
+                        ? lastRemoteFix.timestamp() : Instant.EPOCH;
                 dtMs = Duration.between(base, remoteFix.timestamp()).toMillis();
             }
             double dt = dtMs / 1000.0;

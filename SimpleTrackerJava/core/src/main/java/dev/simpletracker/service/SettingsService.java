@@ -12,9 +12,10 @@ import java.util.Map;
 import java.util.Collections;
 
 /**
- * Manages device settings: creates fresh instances, loads from device, and
- * uploads changed values. Also defines the channel presets and option maps.
- * Ported from {@code lib/services/settings_service.dart}.
+ * Manages device settings: creates fresh instances, loads from the device
+ * (§4.13 one-shot table) and uploads modified values (§4.14, applied
+ * immediately — volatile in v2, caps bit 2 = 0). Also defines the channel
+ * presets and option maps.
  */
 public final class SettingsService {
 
@@ -66,19 +67,27 @@ public final class SettingsService {
         return Collections.unmodifiableMap(settings);
     }
 
-    /** Load all settings from the connected device. */
+    /** Load all settings from the connected device (§4.13: one-shot table). */
     public void loadFromDevice() {
-        for (Map.Entry<String, Setting> entry : settings.entrySet()) {
-            try {
-                Integer value = gs.getSetting(entry.getKey());
-                if (value != null) {
-                    entry.getValue().setValue(value);
-                    entry.getValue().setInitialValue(value);
-                }
-            } catch (Exception e) {
-                log.error("Failed to load setting " + entry.getKey() + ": " + e.getMessage());
-            }
+        Map<String, Integer> device = gs.settingsGet();
+        if (device == null) {
+            log.error("SETTINGS_GET failed");
+            return;
         }
+        if (device.isEmpty()) {
+            log.info("Device settings table empty");
+            return;
+        }
+        for (Map.Entry<String, Setting> entry : settings.entrySet()) {
+            Integer value = device.get(entry.getKey());
+            if (value != null) {
+                entry.getValue().setValue(value);
+            }
+            // stamp the baseline for every setting (device value if present,
+            // else the compiled default) so any user edit is uploaded
+            entry.getValue().setInitialValue(entry.getValue().value());
+        }
+        log.info("Loaded " + device.size() + " settings from device");
     }
 
     /**
@@ -86,12 +95,13 @@ public final class SettingsService {
      *
      * @return true if all succeeded, false if any failed.
      */
+    /** Upload all modified settings (§4.14; applies immediately, volatile). */
     public boolean uploadToDevice() {
         boolean allOk = true;
         for (Map.Entry<String, Setting> entry : settings.entrySet()) {
             Setting setting = entry.getValue();
             if (setting.modified()) {
-                boolean ok = gs.setSetting(entry.getKey(), setting.value());
+                boolean ok = gs.settingsSet(entry.getKey(), setting.value());
                 if (ok) {
                     setting.setInitialValue(setting.value());
                     log.info("Setting " + entry.getKey() + " updated to " + setting.value());

@@ -42,12 +42,16 @@ public final class SerialView extends BorderPane {
         VBox.setVgrow(logArea, Priority.ALWAYS);
         logArea.setPrefRowCount(24);
 
-        input.setPromptText("Command (e.g. UID, SCAN, V) \u2013 Enter to send");
+        // Phase 6.5: the v1 raw-ASCII command line is gone — typed input
+        // is no longer sent to the device (DBG frames stream instead).
+        input.setDisable(true);
+        input.setPromptText("v1 raw-ASCII terminal removed \u2013 DBG frames stream after DEBUG_MODE");
         input.getStyleClass().add("terminal-input");
         HBox.setHgrow(input, Priority.ALWAYS);
 
         Button send = new Button("Send");
         send.getStyleClass().add("button-primary");
+        send.setDisable(true);
         send.setOnAction(e -> sendPending());
 
         Button clear = new Button("Clear");
@@ -79,7 +83,8 @@ public final class SerialView extends BorderPane {
         if (command.isEmpty()) {
             return;
         }
-        provider.sendRawCommandAsync(command);
+        // Phase 6.5: unreachable while input is disabled; kept for the
+        // key-handler path only. Nothing is sent to the device.
         history.addFirst(command);
         if (history.size() > MAX_HISTORY) {
             history.removeLast();

@@ -7,9 +7,10 @@ import java.util.function.Consumer;
  * Cross-platform serial service facade. Implementations provide the platform
  * serial stack (desktop: jSerialComm; Android: usb-serial host API).
  *
- * <p>Implementations frame incoming bytes into complete {@code \n}-terminated
- * (or timeout-flushed) lines and invoke {@link #onDataReceived} exactly once per
- * line. {@link LineFramer} is provided in this package for reuse.
+ * <p>Implementations deliver RAW bytes (pre-framing — the V2 protocol is
+ * binary; framing happens in {@code V2FrameCodec}, never here). Implementations
+ * MUST assert DTR/RTS after open: the firmware gates transmission on
+ * {@code tud_cdc_n_connected()}, which is DTR-driven.
  */
 public interface SerialTransport {
 
@@ -32,11 +33,11 @@ public interface SerialTransport {
 
     void closePort();
 
-    /** Send raw bytes (UTF-8). */
-    void send(String data);
+    /** Send raw bytes (binary V2 frames — no encoding). */
+    void send(byte[] data);
 
-    /** Invoked on the serial read thread with complete decoded lines. */
-    void onDataReceived(Consumer<String> listener);
+    /** Invoked on the serial read thread with raw received bytes. */
+    void onDataReceived(Consumer<byte[]> listener);
 
     /** Invoked when the transport hits a read/send error. */
     void onError(Consumer<Object> listener);

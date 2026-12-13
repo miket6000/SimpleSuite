@@ -2,7 +2,6 @@ package dev.simpletracker.desktop.ui;
 
 import dev.simpletracker.model.DiscoveredDevice;
 import dev.simpletracker.model.GpsFix;
-import dev.simpletracker.model.ScanPhase;
 import dev.simpletracker.model.TelemetryModel;
 import dev.simpletracker.model.TrackerState;
 import dev.simpletracker.state.TrackerProvider;
@@ -217,25 +216,11 @@ public final class OverviewView extends BorderPane {
         scanProgressBox.setManaged(scanning);
         if (scanning) {
             int found = provider.discoveredDevices().size();
-            if (provider.scanPhase() == ScanPhase.CHANNEL_SWEEP) {
-                int total = provider.channelScanTotal();
-                int current = provider.channelScanCurrent();
-                scanProgress.setProgress(total > 0 ? (double) current / total : 0);
-                scanStatus.setText("Channel " + current + " of " + total
-                        + " \u00b7 " + found + " found");
-            } else {
-                scanProgress.setProgress(ProgressBar.INDETERMINATE_PROGRESS);
-                scanStatus.setText("Discovery \u00b7 " + found + " found");
-            }
+            scanProgress.setProgress(ProgressBar.INDETERMINATE_PROGRESS);
+            scanStatus.setText("Discovery \u00b7 " + found + " found");
         }
 
         clearButton.setDisable(provider.discoveredDevices().isEmpty());
-
-        String error = provider.allocationError();
-        boolean showError = error != null && !error.isEmpty();
-        allocationErrorLabel.setText(error == null ? "" : error);
-        allocationErrorLabel.setVisible(showError);
-        allocationErrorLabel.setManaged(showError);
 
         refreshPortsFromDevice();
         refreshDevices();
