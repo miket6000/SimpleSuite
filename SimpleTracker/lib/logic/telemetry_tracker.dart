@@ -1,110 +1,73 @@
-import 'package:gps_tracker/models/tracker_data.dart';
-
 import '../models/gps_fix.dart';
 import '../models/telemetry_model.dart';
 import 'geo_tools.dart';
 
+/// Derives live telemetry from remote EVT_TELEMETRY updates and the local
+/// EVT_LOCAL_FIX stream (Java `TelemetryTracker` parity). The v1
+/// duplicate-response offline heuristic is replaced by the firmware's
+/// EVT_OFFLINE event (10 s silence, decided device-side).
 class TelemetryTracker {
   GpsFix? _remoteFix;
-  GpsFix? _localFix;
   GpsFix? _lastRemoteFix;
+  GpsFix? _localFix;
   String? _remoteId;
   int _rssi = 0;
   TelemetryModel? _latest;
-  // track whether the most recent remote packet reported a valid fix
   bool _lastPacketHadFix = false;
-
-  // Track consecutive identical remote responses to detect offline state
-  String? _lastRemoteResponse;
-  int _identicalResponseCount = 0;
-  static const int _offlineThreshold =
-      3; // Number of identical responses before marking offline
-  DateTime? _lastUniqueRemotePacketTime;
+  DateTime? _lastRemotePacket;
+  bool _remoteOnline = false;
 
   TelemetryModel? get telemetry => _latest;
   GpsFix? get remoteFix => _remoteFix;
   GpsFix? get localFix => _localFix;
   bool get lastPacketHadFix => _lastPacketHadFix;
-  DateTime? get lastUniqueRemotePacketTime => _lastUniqueRemotePacketTime;
+  DateTime? get lastRemotePacketTime => _lastRemotePacket;
+  bool get isRemoteOnline => _remoteOnline;
 
-  /// True if the remote tracker is currently online (receiving new responses).
-  /// False if we've seen the same response repeated too many times,
-  /// haven't received any packets yet, or the last unique packet is older
-  /// than [_onlineTimeoutSeconds].
-  static const int _onlineTimeoutSeconds = 5;
-
-  bool get isRemoteOnline {
-    if (_lastRemoteResponse == null) return false;
-    if (_identicalResponseCount >= _offlineThreshold) return false;
-    if (_lastUniqueRemotePacketTime != null &&
-        DateTime.now().difference(_lastUniqueRemotePacketTime!).inSeconds >
-            _onlineTimeoutSeconds) {
-      return false;
-    }
-    return true;
-  }
-
-  void updateRemoteUid(RemoteUIDResponse data) {
-    _remoteId = data.remoteId;
-    _rssi = data.rssi;
-    // No GPS fix in this packet, but rebuild telemetry so RSSI updates in the UI
-    if (_remoteFix != null) {
-      _updateTelemetry();
-    }
-  }
-
-  /// Track whether we're getting new remote responses or seeing duplicates
-  void _trackRemoteResponse(RemoteResponse data) {
-    // Create a hashable string representation of the response data
-    final responseHash =
-        '${data.remoteId}|${data.fix.latitude}|${data.fix.longitude}|${data.fix.altitude}|${data.fix.timestamp}|${data.rssi}';
-
-    if (_lastRemoteResponse == responseHash) {
-      // Same response as last time
-      _identicalResponseCount++;
-    } else {
-      // New response received
-      _lastRemoteResponse = responseHash;
-      _identicalResponseCount = 0;
-      _lastUniqueRemotePacketTime = DateTime.now();
-    }
-  }
-
-  void updateRemote(RemoteResponse data) {
-    // Track response freshness
-    _trackRemoteResponse(data);
-
-    // Always update RSSI/ID
-    _remoteId = data.remoteId;
-    _rssi = data.rssi;
-
-    final hasFix = data.fix.hasFix ?? false;
+  /// EVT_TELEMETRY render (spec §6.1): [uid][rssi][19 B packet].
+  void updateRemote(GpsFix? fix, int rssi, String uid) {
+    _remoteId = uid;
+    _rssi = rssi;
+    final hasFix = fix?.hasFix == true;
     _lastPacketHadFix = hasFix;
     if (hasFix) {
       _lastRemoteFix = _remoteFix;
-      _remoteFix = data.fix;
+      _remoteFix = fix;
     }
-
+    _lastRemotePacket = DateTime.now();
+    _remoteOnline = true;
     _updateTelemetry();
   }
 
-  void updateLocal(LocalResponse data) {
-    _localFix = data.fix;
+  /// EVT_OFFLINE render: the firmware decides (10 s silence).
+  void markOffline() {
+    _remoteOnline = false;
     _updateTelemetry();
   }
 
-  /// Reset remote tracking state (called on disconnect)
+  /// EVT_LOCAL_FIX render.
+  void setLocalFix(GpsFix? fix) {
+    _localFix = fix;
+    _updateTelemetry();
+  }
+
+  /// Reset remote tracking state (called on disconnect).
   void resetRemoteTracking() {
-    _lastRemoteResponse = null;
-    _identicalResponseCount = 0;
-    _lastUniqueRemotePacketTime = null;
+    _remoteFix = null;
+    _lastRemoteFix = null;
+    _remoteId = null;
+    _remoteOnline = false;
+    _updateTelemetry();
   }
 
   void _updateTelemetry() {
-    if (_remoteId == null) {
+    if (_remoteId == null && _localFix == null) {
       _latest = null;
       return;
     }
+    // GAP L: a lone local fix must still surface — the map's local
+    // marker reads telemetry.localFix and the firmware streams it
+    // (EVT_LOCAL_FIX) with or without a remote subscription.
 
     double? verticalVelocity;
     double? distance;
@@ -112,10 +75,12 @@ class TelemetryTracker {
     double? elevation;
 
     if (_remoteFix != null && _lastRemoteFix != null) {
-      final dtMs = _remoteFix!.timestamp
-              ?.difference(_lastRemoteFix!.timestamp ?? DateTime(0))
-              .inMilliseconds ??
-          0;
+      var dtMs = 0;
+      if (_remoteFix!.timestamp != null) {
+        final base =
+            _lastRemoteFix!.timestamp ?? DateTime.fromMillisecondsSinceEpoch(0);
+        dtMs = _remoteFix!.timestamp!.difference(base).inMilliseconds;
+      }
       final dt = dtMs / 1000.0;
       final dz = (_remoteFix!.altitude ?? 0) - (_lastRemoteFix!.altitude ?? 0);
       verticalVelocity = dt > 0 ? dz / dt : 0;
@@ -128,14 +93,12 @@ class TelemetryTracker {
         _remoteFix!.latitude,
         _remoteFix!.longitude,
       );
-
       bearing = bearingBetween(
         _localFix!.latitude,
         _localFix!.longitude,
         _remoteFix!.latitude,
         _remoteFix!.longitude,
       );
-
       elevation = elevationBetween(
         _remoteFix!.altitude,
         _localFix!.altitude,
@@ -144,14 +107,14 @@ class TelemetryTracker {
     }
 
     _latest = TelemetryModel(
-      remoteId: _remoteId!,
-      remoteFix: _remoteFix,
+      remoteId: _remoteId,
       localFix: _localFix,
+      remoteFix: _remoteFix,
       rssi: _rssi,
+      verticalVelocity: verticalVelocity,
       distance: distance,
       bearing: bearing,
       elevation: elevation,
-      verticalVelocity: verticalVelocity,
     );
   }
 }

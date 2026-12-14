@@ -1,0 +1,580 @@
+import 'dart:math' show sqrt;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import 'tile_catalog.dart';
+import 'tile_layout.dart';
+
+/// Editable grid of telemetry tiles. Every grid position is a fixed
+/// cellW x cellH slot plus GAP spacing; tiles occupy colSpan x rowSpan
+/// slots and any position may be used or left blank. In edit mode tiles can
+/// be dragged to new cells, resized via a bottom-right handle, added from
+/// the catalog and removed via their corner button (or X/Delete on the
+/// selected tile); empty cells show dashed placeholders and the drop
+/// rectangle is previewed live.
+///
+/// Flutter port of Java `TileGridView`. The layout is controlled: every
+/// committed mutation is emitted through [onLayoutChanged] (which the owner
+/// persists); live drag/resize feedback is internal state.
+final class TileGridView extends StatefulWidget {
+  static const double cellW = 210;
+  static const double cellH = 110;
+  static const double gap = 12;
+  static const double pad = 16;
+  static const int _editExtraRows = 2;
+
+  final TileLayout layout;
+  final bool editable;
+  final TileSnapshot snapshot;
+  final void Function(TileLayout layout)? onLayoutChanged;
+
+  const TileGridView({
+    super.key,
+    required this.layout,
+    required this.editable,
+    required this.snapshot,
+    this.onLayoutChanged,
+  });
+
+  @override
+  State<TileGridView> createState() => _TileGridViewState();
+}
+
+class _TileGridViewState extends State<TileGridView> {
+  final FocusNode _focusNode = FocusNode();
+
+  // drag-move state
+  String? _dragKey;
+  Offset _dragStartLocal = Offset.zero;
+  Offset _dragTranslation = Offset.zero;
+  int _pendingCol = 0;
+  int _pendingRow = 0;
+  bool _pendingValid = false;
+
+  // resize state
+  String? _resizeKey;
+  Offset _resizeStartLocal = Offset.zero;
+  int _resizeStartW = 1;
+  int _resizeStartH = 1;
+  int _pendingW = 1;
+  int _pendingH = 1;
+
+  // keyboard-removal selection (last pressed tile in edit mode)
+  String? _selectedKey;
+
+  @override
+  void dispose() {
+    _focusNode.dispose();
+    super.dispose();
+  }
+
+  // ------------------------------------------------------------- geometry
+
+  double _x(int col) => TileGridView.pad + col * (TileGridView.cellW + TileGridView.gap);
+  double _y(int row) => TileGridView.pad + row * (TileGridView.cellH + TileGridView.gap);
+  double _w(int colSpan) =>
+      colSpan * TileGridView.cellW + (colSpan - 1) * TileGridView.gap;
+  double _h(int rowSpan) =>
+      rowSpan * TileGridView.cellH + (rowSpan - 1) * TileGridView.gap;
+
+  int get _gridRows =>
+      widget.layout.rows() + (widget.editable ? TileGridView._editExtraRows : 0);
+
+  int _clampCol(double px) =>
+      ((px - TileGridView.pad) / (TileGridView.cellW + TileGridView.gap))
+          .floor()
+          .clamp(0, widget.layout.columns - 1);
+
+  int _clampRow(double py) =>
+      ((py - TileGridView.pad) / (TileGridView.cellH + TileGridView.gap))
+          .floor()
+          .clamp(0, _gridRows - 1);
+
+  // ------------------------------------------------------------- mutations
+
+  void _removeTile(String key) {
+    _cancelGesture();
+    if (_selectedKey == key) {
+      _selectedKey = null;
+    }
+    final next = _copyLayout();
+    next.remove(key);
+    _commit(next);
+  }
+
+  void _commit(TileLayout next) {
+    setState(() {});
+    widget.onLayoutChanged?.call(next);
+  }
+
+  TileLayout _copyLayout() =>
+      TileLayout(widget.layout.columns, widget.layout.placements);
+
+  void _cancelGesture() {
+    _dragKey = null;
+    _dragTranslation = Offset.zero;
+    _resizeKey = null;
+    _pendingValid = false;
+  }
+
+  // ------------------------------------------------------------- build
+
+  @override
+  Widget build(BuildContext context) {
+    final cols = widget.layout.columns;
+    final rows = _gridRows;
+    final gridW =
+        TileGridView.pad * 2 + cols * TileGridView.cellW + (cols - 1) * TileGridView.gap;
+    final gridH =
+        TileGridView.pad * 2 + rows * TileGridView.cellH + (rows - 1) * TileGridView.gap;
+
+    final children = <Widget>[];
+
+    // dashed placeholders for free cells (edit mode)
+    if (widget.editable) {
+      for (var row = 0; row < rows; row++) {
+        for (var col = 0; col < cols; col++) {
+          if (!_cellCovered(col, row)) {
+            children.add(Positioned(
+              left: _x(col),
+              top: _y(row),
+              width: TileGridView.cellW,
+              height: TileGridView.cellH,
+              child: const IgnorePointer(child: _DashedCell()),
+            ));
+          }
+        }
+      }
+    }
+
+    // tiles
+    for (final tp in widget.layout.placements) {
+      final spec = TileCatalog.byKey(tp.key);
+      if (spec == null) continue;
+      children.add(Positioned(
+        left: _x(tp.col),
+        top: _y(tp.row),
+        width: _w(tp.colSpan),
+        height: _h(tp.rowSpan),
+        child: Transform.translate(
+          offset: tp.key == _dragKey ? _dragTranslation : Offset.zero,
+          child: _buildTile(tp, spec),
+        ),
+      ));
+    }
+
+    // live drop/resize highlight
+    final highlight = _highlight;
+    if (highlight != null) {
+      children.add(Positioned(
+        left: _x(highlight.col),
+        top: _y(highlight.row),
+        width: _w(highlight.colSpan),
+        height: _h(highlight.rowSpan),
+        child: IgnorePointer(
+          child: Container(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                color: highlight.ok
+                    ? const Color(0xFF2F7D3F)
+                    : const Color(0xFF8F3B3B),
+                width: 2,
+              ),
+              color: highlight.ok
+                  ? const Color(0x332F7D3F)
+                  : const Color(0x338F3B3B),
+            ),
+          ),
+        ),
+      ));
+    }
+
+    return Focus(
+      focusNode: _focusNode,
+      onKeyEvent: _handleKey,
+      child: MouseRegion(
+        cursor: widget.editable && _dragKey != null
+            ? SystemMouseCursors.move
+            : MouseCursor.defer,
+        child: SizedBox(
+          width: gridW,
+          height: gridH,
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: children,
+          ),
+        ),
+      ),
+    );
+  }
+
+  bool _cellCovered(int col, int row) {
+    for (final p in widget.layout.placements) {
+      if (col >= p.col &&
+          col < p.col + p.colSpan &&
+          row >= p.row &&
+          row < p.row + p.rowSpan) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  _Highlight? get _highlight {
+    if (_dragKey != null) {
+      final p = widget.layout.find(_dragKey!);
+      if (p != null) {
+        return _Highlight(_pendingCol, _pendingRow, p.colSpan, p.rowSpan,
+            _pendingValid);
+      }
+    }
+    if (_resizeKey != null) {
+      final p = widget.layout.find(_resizeKey!);
+      if (p != null) {
+        return _Highlight(
+            p.col, p.row, _pendingW, _pendingH, _pendingValid);
+      }
+    }
+    return null;
+  }
+
+  KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
+    if (!widget.editable || _selectedKey == null) {
+      return KeyEventResult.ignored;
+    }
+    if (event is KeyDownEvent &&
+        (event.logicalKey == LogicalKeyboardKey.keyX ||
+            event.logicalKey == LogicalKeyboardKey.delete ||
+            event.logicalKey == LogicalKeyboardKey.backspace)) {
+      _removeTile(_selectedKey!);
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  // ------------------------------------------------------------- tile gestures
+
+  Widget _buildTile(TilePlacement tp, TileCatalog spec) {
+    final selected = _selectedKey == tp.key;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: widget.editable
+          ? () {
+              setState(() => _selectedKey = tp.key);
+              // Java select() always requests focus — without it the
+              // tap-select + X/Delete keyboard removal never fires
+              // (G4 blocking finding 1).
+              _focusNode.requestFocus();
+            }
+          : null,
+      onPanStart: widget.editable ? (d) => _dragStart(tp, d) : null,
+      onPanUpdate: widget.editable && _dragKey == tp.key
+          ? _dragUpdate
+          : null,
+      onPanEnd: widget.editable && _dragKey == tp.key ? _dragEnd : null,
+      onPanCancel: widget.editable && _dragKey == tp.key
+          ? _gestureCancel
+          : null,
+      child: _TileCard(
+        spec: spec,
+        value: spec.value(widget.snapshot),
+        good: spec.good?.call(widget.snapshot),
+        editable: widget.editable,
+        selected: selected,
+        onRemove: () => _removeTile(tp.key),
+        onResizePanCancel: widget.editable && _resizeKey == tp.key
+            ? _gestureCancel
+            : null,
+        onResizePanStart:
+            widget.editable ? (d) => _resizeStart(tp, d) : null,
+        onResizePanUpdate:
+            widget.editable && _resizeKey == tp.key ? _resizeUpdate : null,
+        onResizePanEnd: widget.editable && _resizeKey == tp.key
+            ? _resizeEnd
+            : null,
+      ),
+    );
+  }
+
+  void _dragStart(TilePlacement tp, DragStartDetails d) {
+    _cancelGesture();
+    setState(() {
+      _dragKey = tp.key;
+      _selectedKey = tp.key;
+      _focusNode.requestFocus();
+      _dragStartLocal = d.localPosition;
+      _dragTranslation = Offset.zero;
+    });
+  }
+
+  void _dragUpdate(DragUpdateDetails d) {
+    final p = widget.layout.find(_dragKey!);
+    if (p == null) return;
+    setState(() {
+      _dragTranslation = d.localPosition - _dragStartLocal;
+      final topLeftX = _x(p.col) + _dragTranslation.dx;
+      final topLeftY = _y(p.row) + _dragTranslation.dy;
+      _pendingCol = _clampCol(topLeftX);
+      _pendingRow = _clampRow(topLeftY);
+      _pendingValid = widget.layout.isFree(
+          _pendingCol, _pendingRow, p.colSpan, p.rowSpan, p.key);
+    });
+  }
+
+  void _gestureCancel() {
+    setState(_cancelGesture);
+  }
+
+  void _dragEnd(DragEndDetails d) {
+    final key = _dragKey!;
+    final p = widget.layout.find(key);
+    _dragKey = null;
+    _dragTranslation = Offset.zero;
+    _pendingValid = false;
+    if (p != null && _pendingCol >= 0 && _pendingRow >= 0) {
+      if (_pendingCol != p.col || _pendingRow != p.row) {
+        final next = _copyLayout();
+        if (next.put(key, _pendingCol, _pendingRow, p.colSpan, p.rowSpan)) {
+          _commit(next);
+          return;
+        }
+      }
+    }
+    setState(() {});
+  }
+
+  void _resizeStart(TilePlacement tp, DragStartDetails d) {
+    _cancelGesture();
+    setState(() {
+      _resizeKey = tp.key;
+      _resizeStartLocal = d.localPosition;
+      _resizeStartW = tp.colSpan;
+      _resizeStartH = tp.rowSpan;
+      _pendingW = tp.colSpan;
+      _pendingH = tp.rowSpan;
+    });
+  }
+
+  void _resizeUpdate(DragUpdateDetails d) {
+    final p = widget.layout.find(_resizeKey!);
+    if (p == null) return;
+    final dx = d.localPosition.dx - _resizeStartLocal.dx;
+    final dy = d.localPosition.dy - _resizeStartLocal.dy;
+    setState(() {
+      _pendingW = (_resizeStartW +
+              ((dx + TileGridView.gap) / (TileGridView.cellW + TileGridView.gap))
+                  .floor())
+          .clamp(1, widget.layout.columns - p.col);
+      _pendingH = (_resizeStartH +
+              ((dy + TileGridView.gap) / (TileGridView.cellH + TileGridView.gap))
+                  .floor())
+          .clamp(1, TileLayout.maxColumns);
+      _pendingValid =
+          widget.layout.isFree(p.col, p.row, _pendingW, _pendingH, p.key);
+    });
+  }
+
+  void _resizeEnd(DragEndDetails d) {
+    final key = _resizeKey!;
+    final p = widget.layout.find(key);
+    _resizeKey = null;
+    _pendingValid = false;
+    if (p != null) {
+      if (_pendingW != p.colSpan || _pendingH != p.rowSpan) {
+        final next = _copyLayout();
+        if (next.put(key, p.col, p.row, _pendingW, _pendingH)) {
+          _commit(next);
+          return;
+        }
+      }
+    }
+    setState(() {});
+  }
+}
+
+final class _Highlight {
+  final int col;
+  final int row;
+  final int colSpan;
+  final int rowSpan;
+  final bool ok;
+
+  const _Highlight(this.col, this.row, this.colSpan, this.rowSpan, this.ok);
+}
+
+/// The stat card itself: label + big value + optional unit + edit chrome.
+class _TileCard extends StatelessWidget {
+  final TileCatalog spec;
+  final String? value;
+  final bool? good;
+  final bool editable;
+  final bool selected;
+  final VoidCallback? onRemove;
+  final void Function(DragStartDetails)? onResizePanStart;
+  final void Function(DragUpdateDetails)? onResizePanUpdate;
+  final void Function(DragEndDetails)? onResizePanEnd;
+  final VoidCallback? onResizePanCancel;
+
+  static const _baseValueFont = 26.0;
+  static const _baseMetaFont = 14.0;
+  static const _maxScale = 3.0;
+
+  const _TileCard({
+    required this.spec,
+    required this.value,
+    required this.good,
+    required this.editable,
+    required this.selected,
+    required this.onRemove,
+    required this.onResizePanStart,
+    required this.onResizePanUpdate,
+    required this.onResizePanEnd,
+    required this.onResizePanCancel,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(builder: (context, constraints) {
+      // Content scales with the tile's pixel size (Java fontScale =
+      // sqrt(area ratio) clamped 1..3; meta text grows at 0.4× the rate).
+      final area = constraints.maxWidth > 0 && constraints.maxHeight > 0
+          ? (constraints.maxWidth * constraints.maxHeight) /
+              (TileGridView.cellW * TileGridView.cellH)
+          : 1.0;
+      // Java fontScale = sqrt(area ratio) clamped 1..3
+      final scale =
+          (area <= 0 ? 1.0 : sqrt(area)).clamp(1.0, _maxScale).toDouble();
+      final metaScale = (scale - 1) * 0.4 + 1;
+      final isBad = !(good ?? true);
+
+      return Material(
+        color: selected
+            ? const Color(0xFF24425F)
+            : isBad
+                ? const Color(0xFF3A1F1F)
+                : const Color(0xFF161B20),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(8),
+          side: BorderSide(
+            color: selected
+                ? const Color(0xFF4A9EFF)
+                : isBad
+                    ? const Color(0xFF8F3B3B)
+                    : const Color(0xFF2A3138),
+            width: selected ? 2 : 1,
+          ),
+        ),
+        child: Stack(
+          children: [
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(spec.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: _baseMetaFont * metaScale,
+                        fontWeight: FontWeight.w500,
+                        color: Colors.white70,
+                      )),
+                  const SizedBox(height: 2),
+                  Text(value ?? '—',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: _baseValueFont * scale,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.white,
+                      )),
+                  if (spec.unit != null && spec.unit!.isNotEmpty)
+                    Text(spec.unit!,
+                        style: TextStyle(
+                          fontSize: _baseMetaFont * metaScale,
+                          color: Colors.white60,
+                        )),
+                ],
+              ),
+            ),
+            if (editable)
+              Positioned(
+                top: 0,
+                right: 0,
+                child: InkWell(
+                  onTap: onRemove,
+                  child: const Padding(
+                    padding: EdgeInsets.all(4),
+                    child: Icon(Icons.close, size: 16, color: Colors.white54),
+                  ),
+                ),
+              ),
+            if (editable)
+              Positioned(
+                bottom: 0,
+                right: 0,
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.resizeDownRight,
+                  child: GestureDetector(
+                    onPanStart: onResizePanStart,
+                    onPanUpdate: onResizePanUpdate,
+                    onPanEnd: onResizePanEnd,
+                    onPanCancel: onResizePanCancel,
+                    child: const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: Icon(Icons.open_in_full,
+                          size: 12, color: Colors.white38),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      );
+    });
+  }
+}
+
+/// Dashed placeholder for a free grid cell (Java `grid-cell` style).
+class _DashedCell extends StatelessWidget {
+  const _DashedCell();
+
+  @override
+  Widget build(BuildContext context) {
+    return CustomPaint(
+      painter: _DashedPainter(),
+      size: Size.infinite,
+    );
+  }
+}
+
+class _DashedPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = const Color(0xFF3A434B)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.5;
+    const dash = 6.0;
+    final rrect = RRect.fromRectAndRadius(
+        Offset.zero & size, const Radius.circular(8));
+
+    // dash the rounded-rect path approximately: dash each edge
+    final path = Path()
+      ..addRRect(rrect);
+    for (final metric in path.computeMetrics()) {
+      var dist = 0.0;
+      while (dist < metric.length) {
+        final next = (dist + dash).clamp(0.0, metric.length);
+        canvas.drawPath(metric.extractPath(dist, next), paint);
+        dist = next + dash;
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _DashedPainter oldDelegate) => false;
+}

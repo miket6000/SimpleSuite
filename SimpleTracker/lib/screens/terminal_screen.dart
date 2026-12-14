@@ -1,4 +1,3 @@
-import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../providers/tracker_provider.dart';
@@ -12,25 +11,25 @@ class TerminalScreen extends StatefulWidget {
 }
 
 class TerminalScreenState extends State<TerminalScreen> {
-  final TextEditingController controller = TextEditingController();
-  final FocusNode focusNode = FocusNode();
-  
-  @override
-  void dispose() {
-    controller.dispose();
-    focusNode.dispose();
-    super.dispose();
-  }
+  /// Ring-buffer entries hidden by the on-screen Clear (Java SerialView
+  /// parity: Clear clears only the display, not the log file or the ring
+  /// buffer). Tracked as an index into the ring, adjusted when the ring
+  /// drops old entries from its front so it never drifts past the buffer.
+  int? _clearedAtIndex;
+  int _prevLogLength = 0;
 
-  void _sendCommand(TrackerProvider provider, TextEditingController controller) {
-    if (provider.isConnected) {
-      try {
-        provider.sendRawCommand("${controller.text}\n");
-        controller.clear();
-      } catch (e) {
-        debugPrint("Error in _sendCommand(): $e");
-      }
+  List<String> _visibleLogs(List<String> logs) {
+    // the ring buffer drops old entries from the front; if it shrank since
+    // the last build, the hidden window shrank with it (G4 note 8)
+    if (logs.length < _prevLogLength && _clearedAtIndex != null) {
+      _clearedAtIndex = _clearedAtIndex! - (_prevLogLength - logs.length);
+      if (_clearedAtIndex! <= 0) _clearedAtIndex = null;
     }
+    _prevLogLength = logs.length;
+    final cut = _clearedAtIndex;
+    if (cut == null) return logs;
+    if (cut >= logs.length) return const [];
+    return logs.sublist(cut);
   }
 
   @override
@@ -45,10 +44,11 @@ class TerminalScreenState extends State<TerminalScreen> {
     for (var p in ports) {
       if (seen.add(p)) uniquePorts.add(p);
     }
-    final safeSelected = (provider.selectedPort != null && uniquePorts.contains(provider.selectedPort))
+    final safeSelected = (provider.selectedPort != null &&
+            uniquePorts.contains(provider.selectedPort))
         ? provider.selectedPort
         : null;
-    
+
     return Padding(
       padding: const EdgeInsets.all(16),
       child: Column(
@@ -76,34 +76,21 @@ class TerminalScreenState extends State<TerminalScreen> {
             )
           ]),
           SizedBox(height: 16),
-          Row(children: [
-            Expanded(
-              child: TextField(
-                controller: controller,
-                focusNode: focusNode,
-                onSubmitted: (_) {
-                  Future.microtask(() {
-                    _sendCommand(provider, controller);
-                    if (!Platform.isAndroid && !Platform.isIOS) {
-                      focusNode.requestFocus();
-                    }                    
-                  });
-                },
-                decoration: InputDecoration(hintText: "Type command"),
-              ),
-            ),
-            SizedBox(width: 8),
-            ElevatedButton(
-              onPressed: () => _sendCommand(provider, controller),
-              child: Text("Send"),
-            )
-          ]),
-          SizedBox(height: 16),
           Expanded(
-            child: SerialDisplay(logs: provider.logs), 
+            child: SerialDisplay(logs: _visibleLogs(provider.logs)),
           ),
           SizedBox(height: 16),
-          SelectableText((logFile != null) ? "See logfile at $logFile" : "Initializing log"),
+          Row(children: [
+            Expanded(
+              child: SelectableText(
+                (logFile != null) ? "See logfile at $logFile" : "Initializing log",
+              ),
+            ),
+            TextButton(
+              onPressed: () => setState(() => _clearedAtIndex = provider.logs.length),
+              child: const Text('Clear'),
+            ),
+          ],),
         ],
       ),
     );

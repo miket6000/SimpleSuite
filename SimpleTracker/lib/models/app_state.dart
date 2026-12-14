@@ -1,26 +1,35 @@
 /// Represents the top-level operational state of the application.
 ///
 /// The provider holds exactly one of these values at any time.
-/// Each state implies what polling/commands are active and what the UI should show.
+/// Each state implies what the UI should show. V2 (Java `TrackerState`
+/// parity): DISCOVER-driven SCANNING, SUBSCRIBE AUTO_PAIR-driven PAIRING;
+/// steady state is event-streamed telemetry (no polling).
 enum TrackerState {
   /// No USB connection to the ground station.
   disconnected,
 
-  /// Opening the serial port and querying the ground station UID.
+  /// Opening the serial port and running the §5.4 HELLO sequence.
   connecting,
 
   /// Connected to the ground station, not scanning or paired.
   idle,
 
-  /// SCAN sent, polling D for discovery results.
+  /// DISCOVER window open; EVT_DISCOVERED streams in.
   scanning,
 
-  /// PAIR command sent, awaiting TACK from the remote tracker.
+  /// SUBSCRIBE AUTO_PAIR sent, awaiting EVT_PAIR_STATUS / first telemetry.
   pairing,
 
-  /// Paired and receiving tracking data (polling R + L).
-  tracking,
+  /// Paired and receiving EVT_TELEMETRY / EVT_OFFLINE streams.
+  tracking;
 
-  /// Sweeping channels 1-24 listening for active trackers.
-  channelScanning,
+  /// Human-readable label for the status bar (Java parity).
+  String get displayName => switch (this) {
+        TrackerState.disconnected => 'Disconnected',
+        TrackerState.connecting => 'Connecting…',
+        TrackerState.idle => 'Connected – Idle',
+        TrackerState.scanning => 'Scanning…',
+        TrackerState.pairing => 'Pairing…',
+        TrackerState.tracking => 'Tracking',
+      };
 }

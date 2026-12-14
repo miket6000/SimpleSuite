@@ -1,16 +1,12 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io' show Platform;
-import 'package:flutter/foundation.dart';
 
-// Desktop serial (linux/mac/windows) plugin
+import 'package:flutter/foundation.dart';
 import 'package:flutter_libserialport/flutter_libserialport.dart'
     if (dart.library.html) 'unsupported_stub.dart';
-
-// Android serial plugin (usb_serial: ^0.5.2)
 import 'package:usb_serial/usb_serial.dart';
 
-/// Device information for serial ports
+/// Device information for a detected serial port.
 class SerialDeviceInfo {
   final String portName;
   final String? productName;
@@ -28,17 +24,13 @@ class SerialDeviceInfo {
     this.serialNumber,
   });
 
-  /// Check if this is a SimpleTracker device (VID=0xcafe, PID=0x4000 or Product="SimpleTracker")
+  /// True if this is a SimpleTracker device
+  /// (VID=0xcafe, PID=0x4000, or product name contains "SimpleTracker").
   bool get isSimpleTracker {
-    // Check by VID/PID
     if (vendorId == 0xcafe && productId == 0x4000) {
       return true;
     }
-    // Check by product name
-    if (productName?.toLowerCase().contains('simpletracker') ?? false) {
-      return true;
-    }
-    return false;
+    return productName?.toLowerCase().contains('simpletracker') ?? false;
   }
 
   @override
@@ -47,172 +39,156 @@ class SerialDeviceInfo {
 }
 
 /// Cross-platform serial service facade.
-/// - onDataReceived(String) callback receives decoded incoming data
-/// - onError and onDone notify higher layers
-class SerialTransport {
-  void Function(Object error)? onError;
-  VoidCallback? onDone;
-  void Function(String)? onDataReceived;
-
-  final Utf8Decoder _decoder = const Utf8Decoder(allowMalformed: true);
-  late final _SerialServiceImpl _impl;
-
-  // Line buffer: accumulate partial data until a full \n-terminated line arrives
-  // or a short idle timeout elapses (device responses may not include \n).
-  final StringBuffer _lineBuffer = StringBuffer();
-  Timer? _lineFlushTimer;
-  static const _lineFlushDelay = Duration(milliseconds: 50);
-
-  // cached snapshot of ports for synchronous access
-  List<String> _cachedPorts = [];
-
-  /// Synchronous, read-only view of the last-known ports.
-  /// Call [listPorts] to refresh the cache from the underlying implementation.
-  List<String> get availablePorts => List.unmodifiable(_cachedPorts);
-
-  SerialTransport() {
-    if (Platform.isAndroid) {
-      _impl = _AndroidSerialImpl(
-          _decoder, _forwardData, _forwardError, _forwardDone);
-    } else {
-      _impl = _DesktopSerialImpl(
-          _decoder, _forwardData, _forwardError, _forwardDone);
-    }
-  }
-
-  /// Refresh the cached ports by querying the platform implementation.
-  Future<List<String>> listPorts() async {
-    try {
-      final ports = await _impl.listPorts();
-      _cachedPorts = ports;
-      return ports;
-    } catch (e) {
-      // keep previous cache on error
-      debugPrint('listPorts error: $e');
-      return _cachedPorts;
-    }
-  }
-
-  /// Get detailed device information for a specific port.
-  Future<SerialDeviceInfo?> getDeviceInfo(String portName) async {
-    try {
-      return await _impl.getDeviceInfo(portName);
-    } catch (e) {
-      debugPrint('getDeviceInfo error: $e');
-      return null;
-    }
-  }
-
-  /// Get device info for all ports and filter by SimpleTracker devices.
-  Future<List<SerialDeviceInfo>> getSimpleTrackerDevices() async {
-    try {
-      final ports = await listPorts();
-      final devices = <SerialDeviceInfo>[];
-
-      for (final port in ports) {
-        final info = await getDeviceInfo(port);
-        if (info != null && info.isSimpleTracker) {
-          devices.add(info);
-        }
-      }
-
-      return devices;
-    } catch (e) {
-      debugPrint('getSimpleTrackerDevices error: $e');
-      return [];
-    }
-  }
-
-  bool get isOpen => _impl.isOpen;
-
-  Future<void> flushInputBuffer() {
-    _lineFlushTimer?.cancel();
-    _lineBuffer.clear();
-    return _impl.flushInputBuffer();
-  }
-
-  Future<bool> openPort(String portName, int baudRate) {
-    _lineFlushTimer?.cancel();
-    _lineBuffer.clear();
-    return _impl.openPort(portName, baudRate);
-  }
-
-  Future<void> closePort() {
-    _lineFlushTimer?.cancel();
-    _lineBuffer.clear();
-    return _impl.closePort();
-  }
-
-  Future<void> send(String data) => _impl.send(data);
-
-  Future<void> disposeService() => _impl.dispose();
-
-  // internal forwards
-  /// Buffer incoming data and emit complete \n-terminated lines immediately.
-  /// If no \n arrives within a short timeout, flush the buffer as a complete
-  /// response (the device may not send a trailing newline).
-  void _forwardData(String s) {
-    _lineFlushTimer?.cancel();
-    _lineBuffer.write(s);
-    final buffered = _lineBuffer.toString();
-
-    // Process all complete lines in the buffer
-    int start = 0;
-    int nlIndex = buffered.indexOf('\n', start);
-    while (nlIndex != -1) {
-      final line = buffered.substring(start, nlIndex);
-      if (line.isNotEmpty) {
-        onDataReceived?.call(line);
-      }
-      start = nlIndex + 1;
-      nlIndex = buffered.indexOf('\n', start);
-    }
-
-    // Keep any remaining partial data in the buffer
-    _lineBuffer.clear();
-    if (start < buffered.length) {
-      _lineBuffer.write(buffered.substring(start));
-      // No \n yet — start a short timer to flush as a complete response
-      _lineFlushTimer = Timer(_lineFlushDelay, _flushLineBuffer);
-    }
-  }
-
-  /// Flush any buffered data as a complete response (timeout-based).
-  void _flushLineBuffer() {
-    final remaining = _lineBuffer.toString().trim();
-    _lineBuffer.clear();
-    if (remaining.isNotEmpty) {
-      onDataReceived?.call(remaining);
-    }
-  }
-
-  void _forwardError(Object e) => onError?.call(e);
-  void _forwardDone() => onDone?.call();
-}
-
-/// Shared impl interface
-abstract class _SerialServiceImpl {
+///
+/// Implementations deliver RAW bytes (pre-framing — the V2 protocol is
+/// binary; framing happens in V2FrameCodec, never here). Implementations
+/// MUST assert DTR/RTS after open: the firmware gates transmission on
+/// `tud_cdc_n_connected()`, which is DTR-driven.
+///
+/// Port of SimpleTrackerJava `core/.../platform/SerialTransport.java`.
+abstract interface class SerialTransport {
+  /// Refresh and return the list of available serial ports.
   Future<List<String>> listPorts();
+
+  /// Detailed device info for a port, or null if unavailable.
   Future<SerialDeviceInfo?> getDeviceInfo(String portName);
+
+  /// Device info for all ports filtered to SimpleTracker devices.
+  Future<List<SerialDeviceInfo>> getSimpleTrackerDevices();
+
   bool get isOpen;
+
+  /// Clear any buffered input (and internal buffer state).
   Future<void> flushInputBuffer();
+
+  /// Open; returns false if the port cannot be opened.
   Future<bool> openPort(String portName, int baudRate);
+
   Future<void> closePort();
-  Future<void> send(String data);
+
+  /// Send raw bytes (binary V2 frames — no encoding).
+  void send(List<int> data);
+
+  /// Invoked with raw received bytes.
+  void onDataReceived(void Function(List<int> data) listener);
+
+  /// Invoked when the transport hits a read/send error.
+  void onError(void Function(Object error) listener);
+
+  /// Invoked when the input stream is closed unexpectedly (fired at most
+  /// once per open — see the disconnect latch in the implementations).
+  void onDone(void Function() listener);
+
+  /// Dispose all resources.
   Future<void> dispose();
 }
 
-/// Desktop implementation using flutter_libserialport
-class _DesktopSerialImpl implements _SerialServiceImpl {
+/// Platform-selected byte-raw serial transport
+/// (desktop: flutter_libserialport; Android: usb_serial).
+class PlatformSerialTransport implements SerialTransport {
+  late final SerialTransport _impl;
+
+  PlatformSerialTransport() {
+    if (Platform.isAndroid) {
+      _impl = _AndroidSerialImpl();
+    } else {
+      _impl = _DesktopSerialImpl();
+    }
+  }
+
+  @override
+  Future<List<String>> listPorts() => _impl.listPorts();
+
+  @override
+  Future<SerialDeviceInfo?> getDeviceInfo(String portName) =>
+      _impl.getDeviceInfo(portName);
+
+  @override
+  Future<List<SerialDeviceInfo>> getSimpleTrackerDevices() =>
+      _impl.getSimpleTrackerDevices();
+
+  @override
+  bool get isOpen => _impl.isOpen;
+
+  @override
+  Future<void> flushInputBuffer() => _impl.flushInputBuffer();
+
+  @override
+  Future<bool> openPort(String portName, int baudRate) =>
+      _impl.openPort(portName, baudRate);
+
+  @override
+  Future<void> closePort() => _impl.closePort();
+
+  @override
+  void send(List<int> data) => _impl.send(data);
+
+  @override
+  void onDataReceived(void Function(List<int> data) listener) =>
+      _impl.onDataReceived(listener);
+
+  @override
+  void onError(void Function(Object error) listener) =>
+      _impl.onError(listener);
+
+  @override
+  void onDone(void Function() listener) => _impl.onDone(listener);
+
+  @override
+  Future<void> dispose() => _impl.dispose();
+}
+
+/// Shared plumbing for the platform implementations: listener registry and
+/// the PORT_DISCONNECTED once-latch. jSerialComm needed the latch because it
+/// keeps firing the disconnect event after the device is gone; the reader
+/// streams here behave similarly on some platforms (repeated onDone after
+/// an unplug), so the latch is kept for all implementations.
+mixin _TransportBase implements SerialTransport {
+  void Function(List<int> data)? _dataListener;
+  void Function(Object error)? _errorListener;
+  void Function()? _doneListener;
+  bool _doneFired = false;
+
+  @override
+  void onDataReceived(void Function(List<int> data) listener) {
+    _dataListener = listener;
+  }
+
+  @override
+  void onError(void Function(Object error) listener) {
+    _errorListener = listener;
+  }
+
+  @override
+  void onDone(void Function() listener) {
+    _doneListener = listener;
+  }
+
+  /// Deliver raw bytes to the session.
+  void deliverData(List<int> data) => _dataListener?.call(data);
+
+  /// Deliver a read/send error (never the done latch).
+  void deliverError(Object error) => _errorListener?.call(error);
+
+  /// Fire onDone at most once per open (the disconnect latch), then tear
+  /// down the port.
+  void fireDoneOnce() {
+    if (_doneFired) return;
+    _doneFired = true;
+    _doneListener?.call();
+  }
+
+  /// Re-arm the latch (call on every successful open).
+  void resetDoneLatch() => _doneFired = false;
+}
+
+/// Desktop implementation using flutter_libserialport (byte-raw).
+class _DesktopSerialImpl with _TransportBase implements SerialTransport {
   SerialPort? _port;
   SerialPortReader? _reader;
   StreamSubscription<Uint8List>? _readerSubscription;
-  final Utf8Decoder _decoder;
-  final void Function(String) onData;
-  final void Function(Object) onError;
-  final VoidCallback onDone;
 
-  _DesktopSerialImpl(this._decoder, this.onData, this.onError, this.onDone);
+  _DesktopSerialImpl();
 
   @override
   Future<List<String>> listPorts() async {
@@ -229,8 +205,6 @@ class _DesktopSerialImpl implements _SerialServiceImpl {
       if (!SerialPort.availablePorts.contains(portName)) {
         return null;
       }
-
-      // Create a temporary SerialPort instance to query device info
       final port = SerialPort(portName);
       try {
         return SerialDeviceInfo(
@@ -251,6 +225,19 @@ class _DesktopSerialImpl implements _SerialServiceImpl {
   }
 
   @override
+  Future<List<SerialDeviceInfo>> getSimpleTrackerDevices() async {
+    final ports = await listPorts();
+    final devices = <SerialDeviceInfo>[];
+    for (final port in ports) {
+      final info = await getDeviceInfo(port);
+      if (info != null && info.isSimpleTracker) {
+        devices.add(info);
+      }
+    }
+    return devices;
+  }
+
+  @override
   bool get isOpen => _port?.isOpen ?? false;
 
   @override
@@ -262,6 +249,7 @@ class _DesktopSerialImpl implements _SerialServiceImpl {
 
   @override
   Future<bool> openPort(String portName, int baudRate) async {
+    await closePort();
     try {
       if (!SerialPort.availablePorts.contains(portName)) {
         _port = null;
@@ -274,7 +262,11 @@ class _DesktopSerialImpl implements _SerialServiceImpl {
         ..bits = 8
         ..stopBits = 1
         ..parity = SerialPortParity.none
-        ..setFlowControl(SerialPortFlowControl.none);
+        ..setFlowControl(SerialPortFlowControl.none)
+        // The firmware gates TX on tud_cdc_n_connected() (DTR-driven);
+        // assert DTR and RTS explicitly, like the Java reference.
+        ..dtr = SerialPortDtr.on
+        ..rts = SerialPortRts.on;
 
       if (!_port!.openReadWrite()) {
         _port = null;
@@ -287,14 +279,18 @@ class _DesktopSerialImpl implements _SerialServiceImpl {
         debugPrint(error.toString());
       }
 
+      resetDoneLatch();
       _reader = SerialPortReader(_port!);
       _readerSubscription = _reader!.stream.listen((Uint8List data) {
-        final msg = _decoder.convert(data);
-        onData(msg);
+        // raw bytes — no decoding; framing is V2FrameCodec's job
+        deliverData(data);
       }, onError: (err) {
-        onError(err!);
+        // a dead reader after unplug surfaces as an error on some
+        // platforms — treat the first one as the disconnect latch
+        fireDoneOnce();
+        deliverError(err ?? StateError('Unknown read error'));
       }, onDone: () {
-        onDone();
+        fireDoneOnce();
       });
 
       return true;
@@ -316,44 +312,38 @@ class _DesktopSerialImpl implements _SerialServiceImpl {
     try {
       _port?.close();
     } catch (_) {}
+    try {
+      _port?.dispose();
+    } catch (_) {}
     _reader = null;
     _port = null;
   }
 
   @override
-  Future<void> send(String data) async {
+  void send(List<int> data) {
     try {
-      if (_port?.isOpen ?? false) {
-        _port!.write(utf8.encode(data));
+      final port = _port;
+      if (port != null && port.isOpen) {
+        port.write(Uint8List.fromList(data));
       } else {
-        onError(StateError('Port not open'));
+        deliverError(StateError('Port not open'));
       }
     } catch (e) {
-      onError(e);
+      deliverError(e);
     }
   }
 
   @override
-  Future<void> dispose() async {
-    await closePort();
-    try {
-      await _readerSubscription?.cancel();
-    } catch (_) {}
-    _readerSubscription = null;
-  }
+  Future<void> dispose() async => closePort();
 }
 
-/// Android implementation using usb_serial 0.5.2
-class _AndroidSerialImpl implements _SerialServiceImpl {
+/// Android implementation using usb_serial 0.5.2 (byte-raw).
+class _AndroidSerialImpl with _TransportBase implements SerialTransport {
   UsbPort? _port;
   StreamSubscription<dynamic>? _inputSub;
   bool _isOpen = false;
-  final Utf8Decoder _decoder;
-  final void Function(String) onData;
-  final void Function(Object) onError;
-  final VoidCallback onDone;
 
-  _AndroidSerialImpl(this._decoder, this.onData, this.onError, this.onDone);
+  _AndroidSerialImpl();
 
   @override
   Future<List<String>> listPorts() async {
@@ -375,12 +365,11 @@ class _AndroidSerialImpl implements _SerialServiceImpl {
     try {
       final parts = portName.split('|');
       if (parts.isEmpty) return null;
-      final idStr = parts[0];
-      final id = int.tryParse(idStr);
+      final id = int.tryParse(parts[0]);
       if (id == null) return null;
 
       final devices = await UsbSerial.listDevices();
-      UsbDevice? device;
+      final UsbDevice device;
       try {
         device = devices.firstWhere((d) => d.deviceId == id);
       } catch (e) {
@@ -402,6 +391,19 @@ class _AndroidSerialImpl implements _SerialServiceImpl {
   }
 
   @override
+  Future<List<SerialDeviceInfo>> getSimpleTrackerDevices() async {
+    final ports = await listPorts();
+    final devices = <SerialDeviceInfo>[];
+    for (final port in ports) {
+      final info = await getDeviceInfo(port);
+      if (info != null && info.isSimpleTracker) {
+        devices.add(info);
+      }
+    }
+    return devices;
+  }
+
+  @override
   bool get isOpen => _isOpen;
 
   @override
@@ -409,23 +411,50 @@ class _AndroidSerialImpl implements _SerialServiceImpl {
     try {
       await _inputSub?.cancel();
       _inputSub = null;
+      // re-attach the input listener so a re-open of the same port object
+      // keeps delivering (usb_serial inputStream is single-subscription)
+      _listenInput();
     } catch (_) {}
+  }
+
+  void _listenInput() {
+    final port = _port;
+    final input = port?.inputStream;
+    if (port == null || input == null || _inputSub != null) return;
+    _inputSub = input.listen((dynamic data) {
+      try {
+        final bytes = data is Uint8List
+            ? data
+            : Uint8List.fromList(List<int>.from(data));
+        // raw bytes — no decoding; framing is V2FrameCodec's job
+        deliverData(bytes);
+      } catch (e) {
+        debugPrint('Android raw data error: $e');
+      }
+    }, onError: (e) {
+      fireDoneOnce();
+      deliverError(e ?? StateError('Unknown input error'));
+    }, onDone: () {
+      fireDoneOnce();
+    });
   }
 
   @override
   Future<bool> openPort(String portName, int baudRate) async {
+    await closePort();
     try {
       final parts = portName.split('|');
       if (parts.isEmpty) return false;
-      final idStr = parts[0];
-      final id = int.tryParse(idStr);
+      final id = int.tryParse(parts[0]);
       if (id == null) return false;
 
       final devices = await UsbSerial.listDevices();
-      final device = devices.firstWhere(
-        (d) => d.deviceId == id,
-        orElse: () => throw StateError('Device not found'),
-      );
+      final UsbDevice device;
+      try {
+        device = devices.firstWhere((d) => d.deviceId == id);
+      } catch (e) {
+        return false;
+      }
 
       final port = await device.create();
       if (port == null) return false;
@@ -440,29 +469,19 @@ class _AndroidSerialImpl implements _SerialServiceImpl {
         debugPrint('Failed to set port params: $e');
       }
 
+      // The firmware gates TX on tud_cdc_n_connected() (DTR-driven); assert
+      // DTR and RTS explicitly after open, like the Java reference.
+      try {
+        await port.setDTR(true);
+        await port.setRTS(true);
+      } catch (e) {
+        debugPrint('DTR/RTS assert failed: $e');
+      }
+
       _port = port;
       _isOpen = true;
-
-      // inputStream may be Stream<List<int>> or Stream<Uint8List>
-      final input = port.inputStream;
-      if (input != null) {
-        _inputSub = input.listen((dynamic data) {
-          try {
-            final bytes = data is Uint8List
-                ? data
-                : Uint8List.fromList(List<int>.from(data));
-            final msg = _decoder.convert(bytes);
-            onData(msg);
-          } catch (e) {
-            // decode error
-            debugPrint('Android decode error: $e');
-          }
-        }, onError: (e) {
-          onError(e ?? StateError('Unknown input error'));
-        }, onDone: () {
-          onDone();
-        });
-      }
+      resetDoneLatch();
+      _listenInput();
 
       return true;
     } catch (e) {
@@ -485,24 +504,18 @@ class _AndroidSerialImpl implements _SerialServiceImpl {
   }
 
   @override
-  Future<void> send(String data) async {
-    try {
-      if (_port != null && _isOpen) {
-        await _port!.write(Uint8List.fromList(utf8.encode(data)));
-      } else {
-        onError(StateError('Port not open'));
-      }
-    } catch (e) {
-      onError(e);
+  void send(List<int> data) {
+    final port = _port;
+    if (port != null && _isOpen) {
+      // usb_serial write is async — fire and forget (errors surface via the
+      // input stream / port scan); Java's send is synchronous but the
+      // session contract only requires that bytes leave the host.
+      unawaited(port.write(Uint8List.fromList(data)));
+    } else {
+      deliverError(StateError('Port not open'));
     }
   }
 
   @override
-  Future<void> dispose() async {
-    await closePort();
-    try {
-      await _inputSub?.cancel();
-    } catch (_) {}
-    _inputSub = null;
-  }
+  Future<void> dispose() async => closePort();
 }

@@ -26,14 +26,15 @@ class _LocationQrWidgetState extends State<LocationQrWidget> {
 
     // Only update last valid location if both latitude and longitude are non-null
     if (widget.latitude != null && widget.longitude != null) {
-      _lastValidLatitude = widget.latitude!.toStringAsFixed(5);
-      _lastValidLongitude = widget.longitude!.toStringAsFixed(5);
+      _lastValidLatitude = widget.latitude!.toStringAsFixed(6);
+      _lastValidLongitude = widget.longitude!.toStringAsFixed(6);
     }
   }
 
   String? get _googleMapsUrl {
     if (_lastValidLatitude == null || _lastValidLongitude == null) return null;
-    return 'https://www.google.com/maps/search/?api=1&query=$_lastValidLatitude,$_lastValidLongitude';
+    // Java MapView parity: https://maps.google.com/?q= with 6 dp
+    return 'https://maps.google.com/?q=$_lastValidLatitude,$_lastValidLongitude';
   }
 
   Future<void> _launchUrl() async {

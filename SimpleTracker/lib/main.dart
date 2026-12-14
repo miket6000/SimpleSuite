@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
 import 'screens/overview_screen.dart';
 import 'screens/map_screen.dart';
-import 'screens/channel_scan_screen.dart';
 import 'package:provider/provider.dart';
 import 'providers/tracker_provider.dart';
+import 'screens/settings_screen.dart';
 import 'screens/terminal_screen.dart';
 import 'widgets/status_bar.dart';
 
@@ -26,7 +26,7 @@ class SimpleTrackerApp extends StatelessWidget {
       theme: ThemeData.dark(),
       debugShowCheckedModeBanner: false,
       home: DefaultTabController(
-        length: 4, // Number of tabs
+        length: 4, // Overview | Map | Settings | Serial (channel scan removed for V2, D1)
         child: MyHomePage(),
       ),
     );
@@ -52,9 +52,10 @@ class MyHomePageState extends State<MyHomePage> {
           tabs: [
             Tab(icon: Icon(Icons.home), text: "Overview"),
             Tab(icon: Icon(Icons.map), text: "Map"),
-            Tab(icon: Icon(Icons.radar), text: "Channel Scan"),
+            // Channel scan removed for V2 (D1): the Overview discovery
+            // scan replaces it (Java reference parity).
+            Tab(icon: Icon(Icons.settings), text: "Settings"),
             Tab(icon: Icon(Icons.text_fields_rounded), text: "Serial Connection"),
-            //Tab(icon: Icon(Icons.settings), text: "Settings"),
           ],
         ),
       ),
@@ -62,9 +63,8 @@ class MyHomePageState extends State<MyHomePage> {
         children: [
           OverviewScreen(),
           MapScreen(),
-          ChannelScanScreen(),
+          SettingPage(),
           TerminalScreen(),
-          //SettingPage(),
         ],
       ),
       bottomNavigationBar: StatusBar(

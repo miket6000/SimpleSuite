@@ -56,6 +56,9 @@ class _LiveMapWidgetState extends State<LiveMapWidget> {
   late final MapController _mapController;
   MapLayer _selectedLayer = MapLayer.openStreetMap;
   late Future<CachedTileProvider> _tileProviderFuture;
+  // Java MapView parity: auto-center ONCE on the first fix (prefers the
+  // local ground-station fix), then the user stays in control.
+  bool _autoCentered = false;
 
   @override
   void initState() {
@@ -63,6 +66,21 @@ class _LiveMapWidgetState extends State<LiveMapWidget> {
     _mapController = MapController();
     // Initialize the file-based cache store for offline tile support
     _tileProviderFuture = _initializeTileProvider();
+  }
+
+  @override
+  void didUpdateWidget(covariant LiveMapWidget oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_autoCentered) {
+      final lat = widget.localLatitude ?? widget.latitude;
+      final lon = widget.localLongitude ?? widget.longitude;
+      if (lat != null && lon != null) {
+        _autoCentered = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          _mapController.move(LatLng(lat, lon), 16);
+        });
+      }
+    }
   }
 
   Future<CachedTileProvider> _initializeTileProvider() async {

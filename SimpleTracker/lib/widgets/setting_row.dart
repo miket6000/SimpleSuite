@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import '../services/settings_service.dart';
+import '../models/setting.dart';
 
 class SettingRow extends StatefulWidget {
   final Setting setting;
@@ -118,10 +118,33 @@ class _SettingRowState extends State<SettingRow> {
           // Setting Title
           Expanded(
             flex: 3,
-            child: Text(
-              widget.setting.title,
-              style: const TextStyle(fontSize: 16),
-            ),
+            child: Row(children: [
+              Flexible(
+                child: Text(
+                  widget.setting.title,
+                  style: const TextStyle(fontSize: 16),
+                ),
+              ),
+              // Java SettingsView parity: "unsaved" badge when the row's
+              // value differs from the loaded device baseline
+              if (widget.setting.modified) ...[
+                const SizedBox(width: 6),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFC99725).withValues(alpha: 0.2),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: const Color(0xFFC99725)),
+                  ),
+                  child: const Text('unsaved',
+                      style: TextStyle(
+                          fontSize: 10,
+                          color: Color(0xFFC99725),
+                          fontWeight: FontWeight.bold)),
+                ),
+              ],
+            ]),
           ),
 
           // Input Field (Dropdown or TextField)

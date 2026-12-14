@@ -1,273 +1,329 @@
 import 'dart:async';
-import 'package:flutter/foundation.dart';
-import '../logic/serial_handler.dart';
-import '../logic/serial_command_queue.dart';
-import '../models/tracker_data.dart';
-import '../models/lora_config.dart';
-import 'serial_transport.dart';
+
 import 'logging_service.dart';
+import 'serial_transport.dart';
+import '../logic/v2/v2_events.dart';
+import '../logic/v2/v2_protocol.dart';
+import '../logic/v2/v2_session.dart';
 
-/// High-level, typed async API for communicating with a SimpleTracker ground
-/// station over USB serial.
+/// Decoded event wrapper delivered to [GroundStationService.setEventListener].
+class DeviceEvent {
+  final int seq;
+  final int eventId;
+  final V2Event? event;
+  const DeviceEvent(this.seq, this.eventId, this.event);
+}
+
+/// High-level, typed async API for a SimpleTracker ground station running
+/// the V2 binary protocol (spec §4–§6). Owns the V2Session, exposes one
+/// async method per spec opcode, and delivers device events through a
+/// decoded callback.
 ///
-/// Each public method maps to one command from COMMUNICATION_SPEC.md.
-/// The class owns the [SerialTransport] and [SerialCommandQueue], handles
-/// line-level framing, and returns strongly-typed response objects.
+/// Port of SimpleTrackerJava `core/.../service/GroundStationService.java`,
+/// scoped per the approved plan (D4) to the ops the app actually drives:
+/// HELLO, INFO, DISCOVER/DISCOVER_CANCEL, SUBSCRIBE/UNSUBSCRIBE,
+/// SUBS_READ, VOLTAGE_REQ, SETTINGS_GET, SETTINGS_SET. The Java methods
+/// nothing calls (radioConfig/radioRead, pairDirect, reboot, debugMode,
+/// SEND_AIR, SETTINGS_SAVE/RELOAD, FACTORY) are deliberately not ported.
 class GroundStationService {
-  final SerialTransport _transport = SerialTransport();
-  final SerialHandler _handler = SerialHandler();
-  late final SerialCommandQueue _commandQueue;
-  final LoggingService _log;
+  final SerialTransport transport;
+  final LoggingService log;
+  final V2Session session;
 
-  bool _isConnected = false;
   String? _groundStationUid;
-  String? _lastRawRemote; // tracks last R response for stale detection
+  int _caps = 0;
+  void Function()? _onDisconnected;
+  void Function(DeviceEvent e) _eventConsumer = (_) {};
 
-  /// Callbacks for higher layers (provider) to react to events.
-  void Function(Object error)? onError;
-  VoidCallback? onDisconnected;
-
-  bool get isConnected => _isConnected && _transport.isOpen;
-  String? get groundStationUid => _groundStationUid;
-
-  GroundStationService({required LoggingService log}) : _log = log {
-    _commandQueue = SerialCommandQueue(sendCommand: _sendRaw);
-    _transport.onDataReceived = _onDataReceived;
-    _transport.onError = _onTransportError;
-    _transport.onDone = _onTransportDone;
+  GroundStationService(this.transport, this.log)
+      : session = V2Session(V2SessionTransportAdapter(transport)) {
+    session.onState = (s) {
+      if (s == V2SessionState.disconnected) {
+        _groundStationUid = null;
+        _onDisconnected?.call();
+      }
+    };
+    session.onEvent = (seq, eventId, payload) {
+      final decoded = parseV2Event(eventId, payload);
+      unawaited(log.serial('< EVT ${eventId.toRadixString(16)}'
+          '${decoded != null ? ' $decoded' : ''}'));
+      _eventConsumer(DeviceEvent(seq, eventId, decoded));
+    };
+    session.onDebug = (line) {
+      unawaited(log.serial('< DBG $line'));
+    };
+    session.onMalformed = () {
+      unawaited(log.error('Malformed frame dropped (resynced)'));
+    };
   }
 
-  // ---------------------------------------------------------------------------
-  // Connection lifecycle
-  // ---------------------------------------------------------------------------
+  /// Decoded device events (delivered synchronously on the byte-handler
+  /// path — do not call ops re-entrantly from here).
+  void setEventListener(void Function(DeviceEvent e) listener) {
+    _eventConsumer = listener;
+  }
 
-  /// List available serial ports.
-  Future<List<String>> listPorts() => _transport.listPorts();
+  void setOnDisconnected(void Function() onDisconnected) {
+    _onDisconnected = onDisconnected;
+  }
 
-  /// Get device info for a port.
-  Future<SerialDeviceInfo?> getDeviceInfo(String portName) =>
-      _transport.getDeviceInfo(portName);
+  bool isConnected() => session.isOperational && transport.isOpen;
 
-  /// Find all connected SimpleTracker devices.
-  Future<List<SerialDeviceInfo>> getSimpleTrackerDevices() =>
-      _transport.getSimpleTrackerDevices();
+  String? get groundStationUid => _groundStationUid;
 
-  /// Open [portName] and query the ground station UID.
-  /// Returns the UID string on success, null on failure.
+  int get caps => _caps;
+
+  bool capsHas(int bit) => (_caps & bit) != 0;
+
+  // Connection lifecycle -------------------------------------------------------
+
+  Future<List<String>> listPorts() => transport.listPorts();
+
+  Future<SerialDeviceInfo?> getDeviceInfo(String portName) async {
+    try {
+      return await transport.getDeviceInfo(portName);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<List<SerialDeviceInfo>> getSimpleTrackerDevices() async {
+    try {
+      return await transport.getSimpleTrackerDevices();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// Open [portName], run the §5.4 connect sequence (HELLO → caps →
+  /// INFO → SUBS_READ) and report the ground-station UID.
+  ///
+  /// Returns the UID string on success (OPERATIONAL), null on failure.
   Future<String?> connect(String portName) async {
     try {
-      _isConnected = await _transport.openPort(portName, 115200);
-      if (!_isConnected) return null;
+      if (!await transport.openPort(portName, 115200)) {
+        await log.error('Open failed: $portName');
+        return null;
+      }
+      await log.serial('> open $portName');
+      await transport.flushInputBuffer();
 
-      _transport.flushInputBuffer();
-      await _log.info('Connected to $portName');
+      _caps = await session.hello();
+      if (!session.isOperational) {
+        await log.error('HELLO failed (not a v2 device?)');
+        await transport.closePort();
+        return null;
+      }
+      await log.serial('> HELLO caps=0x${_caps.toRadixString(16)
+          .toUpperCase().padLeft(4, '0')}');
+      // HELLO payload: [fw_major][fw_minor][caps u16][uid u32] — the
+      // ground-station UID comes from HELLO (INFO carries no UID).
+      _groundStationUid = session.lastHelloUid;
+      if (_groundStationUid == null) {
+        await log.error('HELLO carried no UID');
+        return null;
+      }
 
-      // Query UID
-      final uidResult = await getUid();
-      if (uidResult != null) {
-        _groundStationUid = uidResult;
-        await _log.info('Ground station UID: $uidResult');
+      final info = await sendOp(V2Protocol.opInfo);
+      if (info == null) {
+        // do not leak an open port / OPERATIONAL session: the
+        // provider would show DISCONNECTED while the port stays open
+        await log.error('INFO after HELLO failed');
+        session.markDisconnected();
+        await transport.closePort();
+        return null;
+      }
+      final subs = await sendOp(V2Protocol.opSubsRead);
+      await log.serial('> SUBS_READ rows='
+          '${(subs != null && subs.payload.isNotEmpty) ? subs.payload[0] & 0xFF : '?'}');
+      if (subs == null) {
+        await log.error('SUBS_READ after HELLO failed');
+        session.markDisconnected();
+        await transport.closePort();
+        return null;
       }
       return _groundStationUid;
     } catch (e) {
-      await _log.error('Connect failed: $e');
+      // any unexpected throw mid-sequence must not leak an open port
+      // in OPERATIONAL state (the provider would show DISCONNECTED)
+      await log.error('Connect failed: $e');
+      session.markDisconnected();
+      try {
+        await transport.closePort();
+      } catch (_) {}
       return null;
     }
   }
 
-  /// Close the serial connection.
   Future<void> disconnect() async {
-    if (!_isConnected) return; // already disconnected — idempotent
-    _isConnected = false;
     _groundStationUid = null;
-    _lastRawRemote = null;
-    _commandQueue.failAll(StateError('Disconnect requested'));
+    session.markDisconnected();
     try {
-      await _transport.closePort();
-    } catch (e) {
-      debugPrint('Error closing port: $e');
-    }
-    await _log.info('Disconnected');
+      await transport.closePort();
+    } catch (_) {}
+    await log.info('Disconnected');
   }
 
-  /// Dispose all resources.
   Future<void> dispose() async {
-    _commandQueue.failAll(StateError('Service disposed'));
+    session.dispose();
     try {
-      await _transport.disposeService();
+      await transport.dispose();
     } catch (_) {}
   }
 
-  // ---------------------------------------------------------------------------
-  // Command API (mirrors COMMUNICATION_SPEC.md §2)
-  // ---------------------------------------------------------------------------
+  // Operation surface (§4) -------------------------------------------------------
 
-  /// §2.1 — Get ground station UID.
-  Future<String?> getUid() async {
-    final response = await _sendCommand('UID');
-    if (response == null) return null;
-    final result = _handler.parse('UID', response);
-    if (result is UidResponse) return result.uid;
-    return null;
-  }
-
-  /// §2.2 — Initiate device discovery scan.
-  Future<bool> scan() async {
-    final response = await _sendCommand('SCAN');
-    if (response == null) return false;
-    final result = _handler.parse('SCAN', response);
-    return result is CommandStatus && result.response == 'OK';
-  }
-
-  /// §2.3 — Poll discovery results.
-  /// Returns a [DiscoveryNoneResponse], [DiscoveryWaitResponse], or
-  /// [DiscoveryCompleteResponse].
-  Future<dynamic> pollDiscovery() async {
-    final response = await _sendCommand('D');
-    if (response == null) return DiscoveryNoneResponse();
-    return _handler.parse('D', response);
-  }
-
-  /// §2.4 — Pair with a remote tracker.
-  Future<bool> pair(String uid, LoraConfig config) async {
-    final cmd = 'PAIR $uid ${config.toParams()}';
-    final response = await _sendCommand(cmd);
-    if (response == null) return false;
-    final result = _handler.parse(cmd, response);
-    return result is CommandStatus && result.response == 'OK';
-  }
-
-  /// §2.6 — Read last received LoRa message.
-  /// Returns a typed response (RemoteResponse, PairAckResponse, etc.)
-  /// or null if empty / unchanged since last call.
-  Future<dynamic> readRemote() async {
-    final raw = await _sendCommand('R');
-    if (raw == null || raw == _lastRawRemote) return null;
-    _lastRawRemote = raw;
-    return _handler.parse('R', raw);
-  }
-
-  /// Reset the stale-detection baseline. Call this after a channel switch
-  /// or before starting pairing so the next readRemote() doesn't compare
-  /// against a response from a different context.
-  void resetRemoteBaseline() {
-    _lastRawRemote = null;
-  }
-
-  /// §2.7 — Read local GPS sentence.
-  Future<dynamic> readLocal() async {
-    final response = await _sendCommand('L');
-    if (response == null) return null;
-    return _handler.parse('L', response);
-  }
-
-  /// §2.8 — Switch the ground station radio channel.
-  Future<bool> switchChannel(LoraConfig config) async {
-    final cmd = 'C ${config.toParams()}';
-    final response = await _sendCommand(cmd);
-    if (response == null) return false;
-    final result = _handler.parse(cmd, response);
-    return result is CommandStatus && result.response == 'OK';
-  }
-
-  /// §2.5 — Send a raw LoRa transmission.
-  Future<bool> transmitRaw(String payload) async {
-    final cmd = 'T $payload';
-    final response = await _sendCommand(cmd);
-    if (response == null) return false;
-    final result = _handler.parse(cmd, response);
-    return result is CommandStatus && result.response == 'OK';
-  }
-
-  /// §2.9 — Get a device setting.
-  Future<int?> getSetting(String key) async {
-    final cmd = 'GET $key';
-    final response = await _sendCommand(cmd);
-    if (response == null) return null;
-    final result = _handler.parse(cmd, response);
-    if (result is SettingResponse) return result.value;
-    return null;
-  }
-
-  /// §2.9 — Set a device setting.
-  Future<bool> setSetting(String key, int value) async {
-    final cmd = 'SET $key $value';
-    final response = await _sendCommand(cmd);
-    if (response == null) return false;
-    final result = _handler.parse(cmd, response);
-    return result is CommandStatus && result.response == 'OK';
-  }
-
-  /// §2.10 — Reboot the device.
-  Future<void> reboot() async {
-    await _sendCommand('REBOOT', expectResponse: false);
-  }
-
-  /// §2.11 — Factory reset.
-  Future<void> factoryReset() async {
-    await _sendCommand('FACTORY', expectResponse: false);
-  }
-
-  /// Send an arbitrary command string (for the terminal screen).
-  /// Returns the raw response string.
-  Future<String> sendRawString(String command) async {
-    return await _sendCommand(command) ?? '';
-  }
-
-  // ---------------------------------------------------------------------------
-  // Internal plumbing
-  // ---------------------------------------------------------------------------
-
-  /// Send a command through the queue and return the raw response.
-  Future<String?> _sendCommand(String command,
-      {bool expectResponse = true}) async {
-    if (!isConnected) return null;
-    try {
-      final cmdWithNewline =
-          command.endsWith('\n') ? command : '$command\n';
-      await _log.serial('> ${command.trim()}');
-      final response = await _commandQueue.enqueue(cmdWithNewline,
-          expectResponse: expectResponse);
-      return response;
-    } catch (e) {
-      await _log.error('Command failed [$command]: $e');
+  /// Send the HELLO-gated op and surface RSP_ERR as a log line.
+  Future<V2Rsp?> sendOp(int opcode, [List<int>? payload]) async {
+    if (!session.isOperational) {
+      await log
+          .error('Op ${opcode.toRadixString(16)} while not OPERATIONAL');
       return null;
     }
+    final rsp = await session.send(opcode, payload);
+    if (rsp != null && !rsp.ok) {
+      await log.error(
+          'Op ${opcode.toRadixString(16)} -> RSP_ERR ${rsp.errorCode}');
+    }
+    return rsp;
   }
 
-  /// Low-level send (called by SerialCommandQueue).
-  Future<void> _sendRaw(String command) async {
-    if (!_isConnected) return;
-    _transport.send(command);
+  /// INFO (§4.2): [freq u32][sf][bw][cr][txpwr][mode][vbat u16][uptime u32][fw 0].
+  Future<List<int>?> info() async {
+    final rsp = await sendOp(V2Protocol.opInfo);
+    final p = rsp?.payload;
+    if (rsp == null || !rsp.ok || p == null || p.length < 16) return null;
+    return [
+      _u32(p, 0), // freq
+      p[4] & 0xFF, // sf
+      p[5] & 0xFF, // bw
+      p[6] & 0xFF, // coding rate
+      _signed8(p[7]), // tx power
+      p[8] & 0xFF, // mode
+      (p[9] & 0xFF) | ((p[10] & 0xFF) << 8), // vbat mv
+      _u32(p, 11), // uptime s
+    ];
   }
 
-  /// Handle incoming serial data.
-  void _onDataReceived(String raw) async {
-    final cleaned = raw.trim();
-    if (cleaned.isEmpty) return;
-    await _log.serial('< $cleaned');
-    _commandQueue.handleIncomingResponse(cleaned);
+  /// DISCOVER (§4.5): stream EVT_DISCOVERED/DISCOVERY_DONE until the window.
+  Future<bool> discover([int windowMs = 6000, int maxDevices = 10]) async {
+    final payload = [windowMs & 0xFF, (windowMs >> 8) & 0xFF, maxDevices];
+    final rsp = await sendOp(V2Protocol.opDiscover, payload);
+    return rsp != null && rsp.ok;
   }
 
-  void _onTransportError(Object error) {
-    _log.error('Transport error: $error');
-    _handleTermination(error);
+  /// DISCOVER_CANCEL (§4.6).
+  Future<bool> discoverCancel() async {
+    final rsp = await sendOp(V2Protocol.opDiscoverCancel);
+    return rsp != null && rsp.ok;
   }
 
-  void _onTransportDone() {
-    _log.error('Transport stream closed');
-    _handleTermination(StateError('Serial stream closed'));
+  /// SUBSCRIBE (§4.8): flags bit 0 = AUTO_PAIR, bit 1 = LOCAL_FIX_STREAM.
+  Future<bool> subscribe(String uid, int flags) async {
+    final payload = List<int>.from(uidBytes(uid));
+    payload.add(flags);
+    final rsp = await sendOp(V2Protocol.opSubscribe, payload);
+    return rsp != null && rsp.ok;
   }
 
-  void _handleTermination(Object cause) {
-    if (!_isConnected) return; // already handled — avoid double-fire
-    _isConnected = false;
-    _groundStationUid = null;
-    _lastRawRemote = null;
-    _commandQueue.failAll(StateError('Connection lost: $cause'));
-    try {
-      _transport.closePort();
-    } catch (_) {}
-    onDisconnected?.call();
+  /// UNSUBSCRIBE (§4.9).
+  Future<bool> unsubscribe(String uid) async {
+    final rsp = await sendOp(V2Protocol.opUnsubscribe, uidBytes(uid));
+    return rsp != null && rsp.ok;
   }
+
+  /// SUBS_READ (§4.10): [n][uid u32][flags u8]×n (uid → flags).
+  Future<Map<String, int>> subsRead() async {
+    final out = <String, int>{};
+    final rsp = await sendOp(V2Protocol.opSubsRead);
+    final p = rsp?.payload;
+    if (rsp == null || !rsp.ok || p == null || p.isEmpty) return out;
+    final n = p[0] & 0xFF;
+    for (var i = 0; i < n; i++) {
+      final off = 1 + i * 5;
+      if (off + 5 > p.length) break;
+      out[_formatUid(_u32(p, off))] = p[off + 4] & 0xFF;
+    }
+    return out;
+  }
+
+  /// VOLTAGE_REQ (§4.12): an air round trip — the reply may take > 5 s and
+  /// arrives via EVT_VOLTAGE.
+  Future<bool> voltageReq(String uid) async {
+    final rsp = await sendOp(V2Protocol.opVoltageReq, uidBytes(uid));
+    return rsp != null && rsp.ok;
+  }
+
+  /// SETTINGS_GET (§4.13). Returns null when the command failed
+  /// (timeout / error) and an empty map for a valid but empty table.
+  Future<Map<String, int>?> settingsGet() async {
+    final rsp = await sendOp(V2Protocol.opSettingsGet);
+    if (rsp == null || !rsp.ok) return null;
+    final p = rsp.payload;
+    final n = p.isNotEmpty ? p[0] & 0xFF : 0;
+    final out = <String, int>{};
+    for (var i = 0; i < n; i++) {
+      final off = 1 + i * 5;
+      if (off + 5 > p.length) break;
+      out[String.fromCharCode(p[off] & 0xFF)] = _u32(p, off + 1);
+    }
+    return out;
+  }
+
+  /// SETTINGS_SET (§4.14): applies radio-able labels immediately.
+  Future<bool> settingsSet(String label, int value) async {
+    final payload = [label.codeUnitAt(0) & 0xFF, ..._le32(value)];
+    final rsp = await sendOp(V2Protocol.opSettingsSet, payload);
+    return rsp != null && rsp.ok;
+  }
+
+  // Helpers ----------------------------------------------------------------------
+
+  static int _u32(List<int> p, int off) {
+    return (p[off] & 0xFF) |
+        ((p[off + 1] & 0xFF) << 8) |
+        ((p[off + 2] & 0xFF) << 16) |
+        ((p[off + 3] & 0xFF) << 24);
+  }
+
+  static int _signed8(int v) =>
+      (v & 0xFF) >= 0x80 ? (v & 0xFF) - 0x100 : (v & 0xFF);
+
+  static List<int> _le32(int v) =>
+      [v & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF, (v >> 24) & 0xFF];
+
+  static String _formatUid(int v) => v.toRadixString(16).padLeft(8, '0');
+
+  /// Pack a uid hex string into 4 wire bytes, little-endian
+  /// ("d0f85e68" ⇒ 68 5E F8 D0), matching the Java reference.
+  static List<int> uidBytes(String uidHex) {
+    final s = uidHex.replaceAll(RegExp('[^0-9a-fA-F]'), '');
+    final out = List<int>.filled(4, 0);
+    for (var i = 0; i < 4; i++) {
+      out[i] = int.parse(s.substring((3 - i) * 2, (3 - i) * 2 + 2), radix: 16);
+    }
+    return out;
+  }
+
+  /// Wire transport callbacks. Must be called once after construction.
+  void wireTransportEvents() {
+    transport.onError((t) {
+      log.error('Transport error: $t');
+    });
+    transport.onDone(() => session.markDisconnected());
+  }
+}
+
+/// Adapts the app SerialTransport to the session's narrow transport view.
+class V2SessionTransportAdapter implements V2SessionTransport {
+  final SerialTransport _transport;
+
+  V2SessionTransportAdapter(this._transport);
+
+  @override
+  void send(List<int> data) => _transport.send(data);
+
+  @override
+  void onDataReceived(void Function(List<int> data) listener) =>
+      _transport.onDataReceived(listener);
 }
