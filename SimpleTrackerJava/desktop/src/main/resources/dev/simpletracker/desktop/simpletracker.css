@@ -77,19 +77,10 @@
 
 /* --- tiles --------------------------------------------------------------- */
 
-.tile-grid {
-    -fx-padding: 16;
-    -fx-hgap: 12;
-    -fx-vgap: 12;
-}
-
 .tile {
     -fx-background-color: #1a2026;
     -fx-background-radius: 8;
     -fx-padding: 12 16 12 16;
-    -fx-min-width: 170;
-    -fx-pref-width: 200;
-    -fx-max-width: 280;
 }
 
 .tile-good {
@@ -101,6 +92,18 @@
 .tile-bad {
     -fx-border-color: #8f3b3b;
     -fx-border-width: 2;
+    -fx-border-radius: 8;
+}
+
+.tile-edit {
+    -fx-border-color: #4a90d9;
+    -fx-border-width: 2;
+    -fx-border-radius: 8;
+}
+
+.tile-selected {
+    -fx-border-color: #6cb2ff;
+    -fx-border-width: 3;
     -fx-border-radius: 8;
 }
 
@@ -118,6 +121,57 @@
 .tile-unit {
     -fx-text-fill: #7d8894;
     -fx-font-size: 14px;
+}
+
+/* --- tile grid editing --------------------------------------------------- */
+
+.grid-cell {
+    -fx-border-color: #2a323a;
+    -fx-border-width: 1;
+    -fx-border-radius: 8;
+    -fx-border-style: dashed inside;
+}
+
+.drop-highlight {
+    -fx-border-radius: 8;
+}
+
+.drop-ok {
+    -fx-background-color: rgba(47, 125, 63, 0.20);
+    -fx-border-color: #2f7d3f;
+    -fx-border-width: 2;
+    -fx-border-radius: 8;
+}
+
+.drop-bad {
+    -fx-background-color: rgba(143, 59, 59, 0.20);
+    -fx-border-color: #8f3b3b;
+    -fx-border-width: 2;
+    -fx-border-radius: 8;
+}
+
+/* More specific than the plain ".button" rule in the buttons section below,
+   so this styling wins the cascade regardless of rule order. */
+.button.tile-remove {
+    -fx-background-color: #8f3b3b;
+    -fx-text-fill: #f0f3f6;
+    -fx-font-size: 11px;
+    -fx-font-weight: bold;
+    -fx-background-radius: 9;
+    -fx-padding: 1 5 1 5;
+    -fx-min-width: 18;
+    -fx-min-height: 18;
+    -fx-cursor: hand;
+}
+
+.tile-resize-handle {
+    -fx-background-color: #3a4650;
+    -fx-background-radius: 4;
+}
+
+.edit-hint {
+    -fx-text-fill: #7d8894;
+    -fx-font-size: 12px;
 }
 
 /* --- buttons ------------------------------------------------------------ */

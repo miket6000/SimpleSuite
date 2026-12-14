@@ -1,8 +1,6 @@
 package dev.simpletracker.desktop.ui;
 
 import dev.simpletracker.model.DiscoveredDevice;
-import dev.simpletracker.model.GpsFix;
-import dev.simpletracker.model.TelemetryModel;
 import dev.simpletracker.model.TrackerState;
 import dev.simpletracker.state.TrackerProvider;
 import javafx.application.Platform;
@@ -12,15 +10,19 @@ import javafx.geometry.Pos;
 import javafx.scene.control.Button;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.Label;
+import javafx.scene.control.MenuButton;
+import javafx.scene.control.MenuItem;
 import javafx.scene.control.ProgressBar;
 import javafx.scene.control.ScrollPane;
+import javafx.scene.control.Spinner;
 import javafx.scene.layout.BorderPane;
-import javafx.scene.layout.GridPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /** Connection panel, discovered devices and live telemetry tiles. */
@@ -39,19 +41,105 @@ public final class OverviewView extends BorderPane {
     private final VBox deviceList = new VBox(10);
     private final Map<String, HBox> deviceRows = new LinkedHashMap<>();
 
-    private final GridPane tiles = new GridPane();
-    private final Map<String, DataTile> tilesByKey = new LinkedHashMap<>();
+    private final TileLayoutStore layoutStore = TileLayoutStore.defaultStore();
+    private final TileGridView tileGrid;
+    private final HBox tileHeader = new HBox(8);
+    private final Button customiseButton = new Button("Customise");
+    private final Button doneButton = new Button("Done");
+    private final MenuButton addTileButton = new MenuButton("Add Tile");
+    private final Spinner<Integer> columnsSpinner;
+    private final Button resetButton = new Button("Reset");
+    private final Label editHint = new Label(
+            "Drag to move \u00b7 drag the corner grip to resize \u00b7 "
+                    + "click \u00d7, or select a tile and press X/Delete, to remove");
 
     public OverviewView(TrackerProvider provider) {
         this.provider = provider;
         getStyleClass().add("pane");
 
-        createTiles();
+        tileGrid = new TileGridView(layoutStore.loadOrDefault());
+        tileGrid.setOnLayoutChange(layoutStore::save);
+
+        doneButton.getStyleClass().add("button-primary");
+        customiseButton.setOnAction(e -> setTileEditing(true));
+        doneButton.setOnAction(e -> setTileEditing(false));
+
+        columnsSpinner = new Spinner<>(1, TileLayout.MAX_COLUMNS, tileGrid.tileLayout().columns());
+        columnsSpinner.setPrefWidth(70);
+        columnsSpinner.valueProperty().addListener((obs, oldV, newV) -> {
+            if (newV != null) {
+                tileGrid.setColumns(newV);
+            }
+        });
+
+        resetButton.setOnAction(e -> {
+            tileGrid.applyLayout(TileLayout.defaultLayout());
+            columnsSpinner.getValueFactory().setValue(tileGrid.tileLayout().columns());
+            syncTileHeader();
+        });
+
+        editHint.getStyleClass().add("edit-hint");
+
         setLeft(sidebar());
-        setCenter(tilesScroll());
+        setCenter(tilesArea());
+        setTileEditing(false);
 
         provider.addListener(this::refreshFromStateThread);
         refresh();
+    }
+
+    // --------------------------------------------------------------- tiles
+
+    private VBox tilesArea() {
+        tileHeader.setAlignment(Pos.CENTER_LEFT);
+        ScrollPane scroll = new ScrollPane(tileGrid);
+        scroll.setFitToWidth(true);
+        scroll.setStyle("-fx-background-color: transparent;");
+
+        VBox box = new VBox(10, tileHeader, scroll);
+        VBox.setVgrow(scroll, Priority.ALWAYS);
+        return box;
+    }
+
+    private void setTileEditing(boolean editing) {
+        tileGrid.setEditable(editing);
+        syncTileHeader();
+    }
+
+    private void syncTileHeader() {
+        tileHeader.getChildren().clear();
+        if (!tileGrid.isEditable()) {
+            tileHeader.getChildren().add(customiseButton);
+            return;
+        }
+        rebuildAddTileMenu();
+        Label columnsLabel = new Label("Columns");
+        columnsLabel.getStyleClass().add("device-meta");
+        HBox.setHgrow(editHint, Priority.ALWAYS);
+        editHint.setMaxWidth(Double.MAX_VALUE);
+        tileHeader.getChildren().addAll(
+                addTileButton, columnsLabel, columnsSpinner, resetButton, editHint, doneButton);
+    }
+
+    private void rebuildAddTileMenu() {
+        addTileButton.getItems().clear();
+        List<MenuItem> items = new ArrayList<>();
+        for (TileType type : TileType.all()) {
+            if (tileGrid.tileLayout().find(type.key()).isEmpty()) {
+                MenuItem item = new MenuItem(type.title());
+                item.setOnAction(e -> {
+                    tileGrid.addTile(type);
+                    rebuildAddTileMenu();
+                });
+                items.add(item);
+            }
+        }
+        if (items.isEmpty()) {
+            MenuItem none = new MenuItem("All tiles placed");
+            none.setDisable(true);
+            items.add(none);
+        }
+        addTileButton.getItems().addAll(items);
     }
 
     // --------------------------------------------------------------- sidebar
@@ -129,40 +217,6 @@ public final class OverviewView extends BorderPane {
         return scroll;
     }
 
-    // --------------------------------------------------------------- tiles
-
-    private void createTiles() {
-        tiles.getStyleClass().add("tile-grid");
-        String[][] defs = {
-                {"fix", "Fix", null},
-                {"satellites", "Satellites", null},
-                {"latitude", "Latitude", "\u00b0"},
-                {"longitude", "Longitude", "\u00b0"},
-                {"altitude", "Altitude", "m"},
-                {"distance", "Distance", "m"},
-                {"bearing", "Bearing", "\u00b0"},
-                {"elevation", "Elevation", "\u00b0"},
-                {"vertical_velocity", "Vertical Velocity", "m/s"},
-                {"rssi", "RSSI", "dBm"},
-                {"packet_age", "Packet Age", "s"},
-                {"remote_online", "Remote Online", null},
-        };
-        int i = 0;
-        for (String[] def : defs) {
-            DataTile tile = new DataTile(def[1], def[2]);
-            tiles.add(tile, i % 3, i / 3);
-            tilesByKey.put(def[0], tile);
-            i++;
-        }
-    }
-
-    private ScrollPane tilesScroll() {
-        ScrollPane scroll = new ScrollPane(tiles);
-        scroll.setFitToWidth(true);
-        scroll.setStyle("-fx-background-color: transparent;");
-        return scroll;
-    }
-
     // --------------------------------------------------------------- actions
 
     private void toggleConnection() {
@@ -225,42 +279,9 @@ public final class OverviewView extends BorderPane {
         refreshPortsFromDevice();
         refreshDevices();
 
-        TelemetryModel telemetry = provider.telemetry();
-        GpsFix remoteFix = telemetry != null ? telemetry.remoteFix() : null;
-
-        boolean hasFix = connected && remoteFix != null && Boolean.TRUE.equals(remoteFix.hasFix())
-                && remoteFix.latitude() != null && remoteFix.longitude() != null;
-
-        tile("fix").setGood(hasFix);
-        tile("fix").setValue(hasFix ? "GPS FIX" : (connected ? "NO FIX" : "OFFLINE"));
-
-        tile("satellites").setValue(remoteFix != null && remoteFix.numSatellites() != null
-                ? String.valueOf(remoteFix.numSatellites()) : "\u2014");
-
-        tile("latitude").setValue(formatLat(remoteFix != null ? remoteFix.latitude() : null));
-        tile("longitude").setValue(formatLon(remoteFix != null ? remoteFix.longitude() : null));
-        tile("altitude").setValue(remoteFix != null && remoteFix.altitude() != null
-                ? String.format("%.1f", remoteFix.altitude()) : "\u2014");
-
-        if (telemetry != null) {
-            tile("distance").setValue(telemetry.distance() != null
-                    ? String.format("%.0f", telemetry.distance()) : "\u2014");
-            tile("bearing").setValue(telemetry.bearing() != null
-                    ? String.format("%.0f\u00b0", telemetry.bearing()) : "\u2014");
-            tile("elevation").setValue(telemetry.elevation() != null
-                    ? String.format("%.1f\u00b0", telemetry.elevation()) : "\u2014");
-            tile("vertical_velocity").setValue(telemetry.verticalVelocity() != null
-                    ? String.format("%.1f", telemetry.verticalVelocity()) : "\u2014");
-            tile("rssi").setValue(telemetry.rssi() + " dBm");
-        }
-
-        Double age = provider.lastPacketAge();
-        tile("packet_age").setValue(age != null ? String.format("%.1f", age) : "\u2014");
-        tile("packet_age").setGood(age == null || age < 10);
-
-        boolean online = provider.isRemoteOnline();
-        tile("remote_online").setValue(online ? "ONLINE" : "OFFLINE");
-        tile("remote_online").setGood(online);
+        // Update every placed tile from a single provider snapshot.
+        TileContext ctx = TileContext.snapshot(provider);
+        tileGrid.placedTiles().forEach(t -> t.type().updater().accept(t, ctx));
     }
 
     private boolean connectable(boolean connected, TrackerState state) {
@@ -336,23 +357,5 @@ public final class OverviewView extends BorderPane {
         Button track = (Button) row.getChildren().get(1);
         track.setText("Track");
         track.setDisable(!provider.isConnected());
-    }
-
-    private DataTile tile(String key) {
-        return tilesByKey.get(key);
-    }
-
-    private static String formatLat(Double lat) {
-        if (lat == null) {
-            return "\u2014";
-        }
-        return String.format("%.5f\u00b0 %s", Math.abs(lat), lat < 0 ? "S" : "N");
-    }
-
-    private static String formatLon(Double lon) {
-        if (lon == null) {
-            return "\u2014";
-        }
-        return String.format("%.5f\u00b0 %s", Math.abs(lon), lon < 0 ? "W" : "E");
     }
 }
