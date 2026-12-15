@@ -79,9 +79,18 @@ Hardware bench (real USB units, two devices on the bench):
 ```sh
 flutter build linux --debug    # the bench needs bundle/lib/libserialport.so
 LD_LIBRARY_PATH=$PWD/build/linux/x64/debug/bundle/lib \
-SIMPLETRACKER_BENCH=1 SIMPLETRACKER_PORT=/dev/serial/by-id/<gs-unit> \
+SIMPLETRACKER_BENCH=1 \
+SIMPLETRACKER_HUB=1-1.2 \
+SIMPLETRACKER_PORT=/dev/serial/by-id/<gs-unit> \
 flutter test test/bench_v2_test.dart
 ```
+
+`SIMPLETRACKER_HUB` is the switched-hub location (per `uhubctl -l`) whose
+ports 1 and 2 hold the two units — the bench power-cycles both first,
+because a completed pair leaves the GS paired and the remote in tracker
+mode (volatile settings persist until power cycle). The pair/voltage legs
+retry around the known immediate-reply lossiness; GPS-fix observations are
+recorded but not required (sky view).
 
 The bench drives connect → caps check → discover → AUTO_PAIR pair →
 telemetry → local-fix → voltage → settings → 10 s soak → clean disconnect

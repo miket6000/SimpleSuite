@@ -1,6 +1,6 @@
 # Flutter V2 Port Plan — SimpleTracker (Dart) ← SimpleTrackerJava (reference)
 
-Status: **COMPLETE (pending hardware bench)** — P0–P4 all gate-approved; G5 issued on docs/test/build evidence with the hardware leg documented as pending (user decision 2026-12-15: units not attached; the bench is one command, see `test/bench_v2_test.dart`)
+Status: **COMPLETE** — P0–P4 gate-approved; **G5 closed with a PASSING hardware bench** (2026-12-15): full V2 session end-to-end on units d0f85e68 (GS) + ecceb7e8 (remote), all protocol legs green; GPS-fix observations were environmental (units re-acquiring after power cycle).
 Source of truth for behaviour: `SimpleTrackerJava/` (gate-approved V2 app, tag
 `protocol-v2-app`, plus `c15bbe9` overview customisation) and the live V2 spec
 `/home/mike/Projects/SimpleTracker/docs/COMMUNICATION_SPEC_V2.md`.
@@ -132,29 +132,46 @@ evidence against the Java reference and/or the V2 spec, and return
   parity matrix from the inventories; every Java capability accounted for
   (implemented / consciously out of scope per D1–D4).
 
-### Phase 5 — Hardware & docs (gate G5, final)
-- Bench run on the real units: **PENDING HARDWARE** (units were not
-  attached; user decision 2026-12-15 to close G5 on docs evidence). The
-  harness is ready: `test/bench_v2_test.dart` (env-gated) drives
-  connect → caps check → discover → AUTO_PAIR pair → telemetry →
-  local-fix → voltage → settings → 10 s soak → clean disconnect over the
-  real serial stack and prints a transcript. Run:
-  `LD_LIBRARY_PATH=$PWD/build/linux/x64/debug/bundle/lib
-  SIMPLETRACKER_BENCH=1 SIMPLETRACKER_PORT=/dev/serial/by-id/<gs-unit>
-  flutter test test/bench_v2_test.dart` (needs both units on the bench;
-  the second answers DISCOVER, SUBSCRIBE AUTO_PAIR switches it to tracker
-  mode; run `flutter build linux --debug` first so bundle/lib contains
-  libserialport.so).
+### Phase 5 — Hardware & docs (gate G5, final) — **BENCH PASSED 2026-12-15**
+- Bench transcript (flutter test on the real desktop stack, units
+  d0f85e68 = GS on hub port 1, ecceb7e8 = remote on port 2):
+  - `connected: gsUid=d0f85e68 caps=0xb` (§5.4 sequence incl. uid=0
+    LOCAL_FIX_STREAM subscribe)
+  - `discovered: ecceb7e8 (rssi -25)` + DISCOVERY_DONE
+  - `tracking: ecceb7e8` (SUBSCRIBE AUTO_PAIR → PAIR_STATUS ACKED)
+  - EVT_TELEMETRY stream: 72 packets over the session at RSSI −24/−25
+    (~2 s cadence); EVT_LOCAL_FIX: 75 renders (GAP L lone-local-fix
+    surface proven; GPS fix content environmental)
+  - `voltage: Battery ecceb7e8: 4105 mV (RSSI -24)` (first attempt)
+  - `settings loaded: f=434000000 b=4 s=9` (§4.13 one-shot table)
+  - 10 s soak: telemetry stream kept updating; `disconnected cleanly`
+- **Bench-found defects, fixed on the spot** (all verified by the passing
+  rerun):
+  1. `getDeviceInfo` threw EINVAL reading USB descriptors of CDC-ACM
+     ports under libserialport → device classification failed; fields now
+     read independently with per-field fallback.
+  2. `openPort` required the port to appear in the enumeration list, so
+     `/dev/serial/by-id/...` selections could never open (Java resolves
+     arbitrary paths) — membership check dropped.
+  3. Provider 2 s port-scanner spuriously disconnected by-id sessions
+     ("vanished" because libserialport lists /dev/ttyACM* only) — the
+     existence check now also accepts an existing `/dev/` device file.
+  4. The bench harness is now self-contained: it power-cycles both units
+     (`SIMPLETRACKER_HUB=<uhubctl location>`) because a completed pair
+     leaves the GS paired and the remote in tracker mode (volatile until
+     power cycle) — a second run against stale state cannot discover or
+     pair. Pair/voltage legs retry around the known immediate-reply
+     lossiness; GPS-fix observation is recorded but not required (sky
+     view), the protocol gates are the renders/streams.
 - Android leg: **PENDING** (never compiled on this host — no Android SDK;
   never exercised on-device). `flutter build apk` needs an SDK install;
   the Android transport path (`usb_serial`, DTR/RTS asserted) is
   type-checked by the analyzer but unverified on a device.
 - README v2 protocol section: done (features, protocol behaviour,
   threading model, test/bench commands).
-- PORT_PLAN closed out: this record.
-- **G5 exit:** critical agent reviews the port record + docs + test/build
-  evidence; the pending bench leg is accepted as a documented deferral
-  with a one-command runbook.
+- **G5 exit:** GO (final review) with the bench now executed and passing;
+  reviewer notes folded in (map overlay wording, one-in-flight wording,
+  runbook build prerequisite, D3 web wording).
 
 ## Backlog (out of scope for this port)
 - Per-channel sweep scan (needs a v2 mechanism; D1).

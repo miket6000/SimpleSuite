@@ -201,23 +201,51 @@ class _DesktopSerialImpl with _TransportBase implements SerialTransport {
 
   @override
   Future<SerialDeviceInfo?> getDeviceInfo(String portName) async {
+    // Read each descriptor field independently: some fields fail with
+    // EINVAL on CDC-ACM ports under libserialport (observed on this
+    // bench) — a partial device info is still enough for classification.
+    String? productName;
+    String? manufacturerName;
+    int? vendorId;
+    int? productId;
+    String? serialNumber;
     try {
-      if (!SerialPort.availablePorts.contains(portName)) {
-        return null;
-      }
       final port = SerialPort(portName);
       try {
-        return SerialDeviceInfo(
-          portName: portName,
-          productName: port.productName,
-          manufacturerName: port.manufacturer,
-          vendorId: port.vendorId,
-          productId: port.productId,
-          serialNumber: port.serialNumber,
-        );
+        String? read(String? Function() f) {
+          try {
+            return f();
+          } catch (_) {
+            return null;
+          }
+        }
+
+        productName = read(() => port.productName);
+        manufacturerName = read(() => port.manufacturer);
+        serialNumber = read(() => port.serialNumber);
+        int? readInt(int? Function() f) {
+          try {
+            final v = f();
+            if (v == null) return null;
+            return v < 0 ? null : v;
+          } catch (_) {
+            return null;
+          }
+        }
+
+        vendorId = readInt(() => port.vendorId);
+        productId = readInt(() => port.productId);
       } finally {
         port.dispose();
       }
+      return SerialDeviceInfo(
+        portName: portName,
+        productName: productName,
+        manufacturerName: manufacturerName,
+        vendorId: vendorId,
+        productId: productId,
+        serialNumber: serialNumber,
+      );
     } catch (e) {
       debugPrint('Desktop getDeviceInfo error: $e');
       return null;
@@ -251,10 +279,9 @@ class _DesktopSerialImpl with _TransportBase implements SerialTransport {
   Future<bool> openPort(String portName, int baudRate) async {
     await closePort();
     try {
-      if (!SerialPort.availablePorts.contains(portName)) {
-        _port = null;
-        return false;
-      }
+      // Java's transport resolves arbitrary port paths (by-id symlinks
+      // included) via getCommPort — don't require the port to appear in
+      // the enumeration list.
       _port = SerialPort(portName);
 
       final config = SerialPortConfig()

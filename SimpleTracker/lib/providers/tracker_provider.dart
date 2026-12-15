@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:io' show File;
 
 import 'package:flutter/foundation.dart';
 
@@ -302,8 +303,14 @@ class TrackerProvider extends ChangeNotifier {
     try {
       final currentPorts = await _gs.listPorts();
       final changed = !_listEquals(currentPorts, _availablePorts);
-      final selectedStillExists =
-          _selectedPort == null || currentPorts.contains(_selectedPort);
+      // A by-id style selection (e.g. /dev/serial/by-id/...) is not in the
+      // enumeration list (libserialport lists /dev/ttyACM*); a device file
+      // that still exists counts as present (bench finding: the scanner
+      // spuriously disconnected by-id sessions every 2 s).
+      final selectedStillExists = _selectedPort == null ||
+          currentPorts.contains(_selectedPort) ||
+          (_selectedPort!.startsWith('/dev/') &&
+              File(_selectedPort!).existsSync());
       if (changed || !selectedStillExists) {
         _availablePorts = List.of(currentPorts);
         if (!selectedStillExists) {
