@@ -32,8 +32,8 @@ flutter build apk             # Android (usb_serial path)
   select + X/Delete, add/remove tiles, 1–8 columns; the layout persists in
   `overview-layout.properties` under the app-support directory.
 - **Map**: live tracker + ground-station markers over OSM / ArcGIS
-  satellite / terrain layers with a 30-day offline tile cache, distance/
-  bearing/elevation and V/S/RSSI/Alt overlays, Remote/Local center buttons,
+  satellite / terrain layers with a 30-day offline tile cache,
+  distance/bearing overlays, Remote/Local center buttons,
   auto-center once on the first fix, and a "Tracking Link" QR panel that
   opens the tracker position in the browser.
 - **Settings**: channel presets (25 × 200 kHz from 434 MHz, SF10/BW62.5),
@@ -57,6 +57,8 @@ flutter build apk             # Android (usb_serial path)
   timer runs while tracking.
 - Offline: EVT_OFFLINE (device-side 10 s silence) marks the row stale;
   EVT_OVERFLOW is logged as a resync cue.
+- Commands are one-in-flight by call discipline (every call site awaits);
+  responses are SEQ-correlated with a 5 s budget.
 
 ## Threading model
 
@@ -75,6 +77,7 @@ flutter test                    # 65 tests (protocol, services, provider, layout
 Hardware bench (real USB units, two devices on the bench):
 
 ```sh
+flutter build linux --debug    # the bench needs bundle/lib/libserialport.so
 LD_LIBRARY_PATH=$PWD/build/linux/x64/debug/bundle/lib \
 SIMPLETRACKER_BENCH=1 SIMPLETRACKER_PORT=/dev/serial/by-id/<gs-unit> \
 flutter test test/bench_v2_test.dart

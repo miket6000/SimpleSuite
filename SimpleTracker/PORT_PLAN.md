@@ -1,6 +1,6 @@
 # Flutter V2 Port Plan — SimpleTracker (Dart) ← SimpleTrackerJava (reference)
 
-Status: **Phase 5 in progress** (G4 verdict: GO after 4 blocking fixes — tap-select+X removal focus, committed-layout revert, unsaved badge, Track gating; plus 13 non-blocking notes applied; 65/65 tests green)
+Status: **COMPLETE (pending hardware bench)** — P0–P4 all gate-approved; G5 issued on docs/test/build evidence with the hardware leg documented as pending (user decision 2026-12-15: units not attached; the bench is one command, see `test/bench_v2_test.dart`)
 Source of truth for behaviour: `SimpleTrackerJava/` (gate-approved V2 app, tag
 `protocol-v2-app`, plus `c15bbe9` overview customisation) and the live V2 spec
 `/home/mike/Projects/SimpleTracker/docs/COMMUNICATION_SPEC_V2.md`.
@@ -12,7 +12,7 @@ Target: `SimpleTracker/lib` (this directory).
 |---|---|
 | D1 | **Channel Scan tab removed.** Java's Overview discovery scan (Start Scan → device list with CH/RSSI/Track buttons, server-side channel assignment) is the upgraded replacement the Flutter app follows. The old per-channel sweep has no v2 opcode; recorded as a backlog item. |
 | D2 | **Functional UI parity.** Every Java capability present in Flutter, Flutter-native widgets/idioms; no pixel-level JavaFX replication. |
-| D3 | **Android stays in scope** (raw-byte v2 over `usb_serial`), alongside Linux/Windows/macOS desktop (`flutter_libserialport`). Web target remains unsupported (stub made explicit). |
+| D3 | **Android stays in scope** (raw-byte v2 over `usb_serial`), alongside Linux/Windows/macOS desktop (`flutter_libserialport`). Web target remains unsupported (the desktop conditional-import fallback URI is dangling; web cannot build due to `dart:io` anyway). |
 | D4 | **Service surface = only ops the app drives:** HELLO, INFO, DISCOVER, DISCOVER_CANCEL, SUBSCRIBE, UNSUBSCRIBE, SUBS_READ, VOLTAGE_REQ, SETTINGS_GET, SETTINGS_SET. Skipped (as Java UI does): radioConfig/radioRead, pairDirect, reboot, debugMode, SEND_AIR, SETTINGS_SAVE/RELOAD, FACTORY. |
 
 ## Difference summary driving the plan
@@ -133,12 +133,28 @@ evidence against the Java reference and/or the V2 spec, and return
   (implemented / consciously out of scope per D1–D4).
 
 ### Phase 5 — Hardware & docs (gate G5, final)
-- Bench run on the real units: connect (incl. uid=0 subscribe), discover,
-  subscribe AUTO_PAIR → PAIR_STATUS → telemetry decode, EVT_LOCAL_FIX map
-  markers, EVT_OFFLINE, voltage, settings upload, unplug → clean disconnect.
-- README v2 protocol section; PORT_PLAN closed out; backlog updated
-  (channel sweep v2.1, Android on-device run note).
-- **G5 exit:** critical agent reviews bench transcript evidence + docs.
+- Bench run on the real units: **PENDING HARDWARE** (units were not
+  attached; user decision 2026-12-15 to close G5 on docs evidence). The
+  harness is ready: `test/bench_v2_test.dart` (env-gated) drives
+  connect → caps check → discover → AUTO_PAIR pair → telemetry →
+  local-fix → voltage → settings → 10 s soak → clean disconnect over the
+  real serial stack and prints a transcript. Run:
+  `LD_LIBRARY_PATH=$PWD/build/linux/x64/debug/bundle/lib
+  SIMPLETRACKER_BENCH=1 SIMPLETRACKER_PORT=/dev/serial/by-id/<gs-unit>
+  flutter test test/bench_v2_test.dart` (needs both units on the bench;
+  the second answers DISCOVER, SUBSCRIBE AUTO_PAIR switches it to tracker
+  mode; run `flutter build linux --debug` first so bundle/lib contains
+  libserialport.so).
+- Android leg: **PENDING** (never compiled on this host — no Android SDK;
+  never exercised on-device). `flutter build apk` needs an SDK install;
+  the Android transport path (`usb_serial`, DTR/RTS asserted) is
+  type-checked by the analyzer but unverified on a device.
+- README v2 protocol section: done (features, protocol behaviour,
+  threading model, test/bench commands).
+- PORT_PLAN closed out: this record.
+- **G5 exit:** critical agent reviews the port record + docs + test/build
+  evidence; the pending bench leg is accepted as a documented deferral
+  with a one-command runbook.
 
 ## Backlog (out of scope for this port)
 - Per-channel sweep scan (needs a v2 mechanism; D1).
