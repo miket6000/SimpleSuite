@@ -44,43 +44,53 @@ class StatusBar extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Row(children: [
-            Container(
-              width: 12,
-              height: 12,
-              decoration:
-                  BoxDecoration(color: _stateColor(state), shape: BoxShape.circle),
-            ),
-            const SizedBox(width: 8),
-            Text(state.displayName,
-                style: const TextStyle(fontWeight: FontWeight.bold)),
-            const SizedBox(width: 24),
-            _field('GS Port', provider.selectedPort ?? '—'),
-            _field('GS UID', provider.groundStationUid ?? '—'),
-            _field('Remote', provider.selectedRemoteUID ?? '—'),
-            _field('RSSI',
-                telemetry != null ? '${telemetry.rssi} dBm' : '—'),
-            _field('Packet Age', age != null ? '${age.toStringAsFixed(1)} s' : '—'),
-          ]),
+          // Wrap (not Row): on a ~400dp phone the fields exceed the width
+          // and a Row overflows into the striped banner (on-device finding)
+          Wrap(
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              Container(
+                width: 12,
+                height: 12,
+                decoration: BoxDecoration(
+                    color: _stateColor(state), shape: BoxShape.circle),
+              ),
+              Text(state.displayName,
+                  style: const TextStyle(fontWeight: FontWeight.bold)),
+              _field('GS Port', provider.selectedPort ?? '—'),
+              _field('GS UID', provider.groundStationUid ?? '—'),
+              _field('Remote', provider.selectedRemoteUID ?? '—'),
+              _field('RSSI',
+                  telemetry != null ? '${telemetry.rssi} dBm' : '—'),
+              _field('Packet Age',
+                  age != null ? '${age.toStringAsFixed(1)} s' : '—'),
+            ],
+          ),
           const SizedBox(height: 4),
-          Row(children: [
-            StatusIndicator(
-                value: isGpsFix,
-                activeText: 'Tracker GPS Fix',
-                inactiveText: 'No Tracker Fix'),
-            StatusIndicator(
-                value: isTrackerOnline,
-                activeText: 'Tracker Online',
-                inactiveText: 'Tracker Offline'),
-            StatusIndicator(
-                value: isLocalGPSFix,
-                activeText: 'Local GPS Fix',
-                inactiveText: 'No Local GPS'),
-            StatusIndicator(
-                value: isConnected,
-                activeText: 'GS Connected',
-                inactiveText: 'GS Disconnected'),
-          ]),
+          Wrap(
+            spacing: 12,
+            runSpacing: 4,
+            children: [
+              StatusIndicator(
+                  value: isGpsFix,
+                  activeText: 'Tracker GPS Fix',
+                  inactiveText: 'No Tracker Fix'),
+              StatusIndicator(
+                  value: isTrackerOnline,
+                  activeText: 'Tracker Online',
+                  inactiveText: 'Tracker Offline'),
+              StatusIndicator(
+                  value: isLocalGPSFix,
+                  activeText: 'Local GPS Fix',
+                  inactiveText: 'No Local GPS'),
+              StatusIndicator(
+                  value: isConnected,
+                  activeText: 'GS Connected',
+                  inactiveText: 'GS Disconnected'),
+            ],
+          ),
         ],
       ),
     );

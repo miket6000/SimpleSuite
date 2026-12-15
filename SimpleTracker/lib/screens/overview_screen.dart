@@ -65,26 +65,24 @@ class _OverviewScreenState extends State<OverviewScreen> {
 
     final sidebar = _buildSidebar(context, provider);
 
-    final center = Column(
+    // The grid + QR at their natural sizes (used directly in the narrow
+    // layout and inside the scrollable area on desktop).
+    final gridSection = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _buildHeader(provider),
-        Expanded(
-          child: SingleChildScrollView(
-            child: _layoutLoaded
-                ? FittedBox(
-                    fit: BoxFit.scaleDown,
-                    alignment: Alignment.topLeft,
-                    child: TileGridView(
-                      layout: _layout,
-                      editable: _editing,
-                      snapshot: snapshot,
-                      onLayoutChanged: _layoutChanged,
-                    ),
-                  )
-                : const SizedBox.shrink(),
-          ),
-        ),
+        _layoutLoaded
+            ? FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.topLeft,
+                child: TileGridView(
+                  layout: _layout,
+                  editable: _editing,
+                  snapshot: snapshot,
+                  onLayoutChanged: _layoutChanged,
+                ),
+              )
+            : const SizedBox.shrink(),
         // QR lives on the map screen in the Java reference; keep the
         // overview QR too (Flutter-native extra) fed by the remote fix.
         Padding(
@@ -99,19 +97,34 @@ class _OverviewScreenState extends State<OverviewScreen> {
 
     return LayoutBuilder(builder: (context, constraints) {
       if (constraints.maxWidth < 900) {
-        // narrow (e.g. Android portrait): stack vertically
+        // narrow (e.g. Android portrait): stack vertically, everything at
+        // natural height inside ONE scroll view. No Expanded here — an
+        // Expanded under an unbounded-height Column is a flex error that
+        // breaks the whole center section on phones (on-device finding).
         return SingleChildScrollView(
           child: Column(
-            children: [sidebar, center],
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [sidebar, gridSection],
           ),
         );
       }
+      // desktop: sidebar fixed, center bounded so the grid area scrolls
+      // within the remaining height.
       return Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           SizedBox(width: 430, child: sidebar),
           const VerticalDivider(),
-          Expanded(child: center),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: SingleChildScrollView(child: gridSection),
+                ),
+              ],
+            ),
+          ),
         ],
       );
     });
