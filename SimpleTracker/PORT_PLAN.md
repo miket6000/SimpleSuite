@@ -196,6 +196,14 @@ evidence against the Java reference and/or the V2 spec, and return
   grid section inside a SingleChildScrollView (unbounded-height flex
   error killed the whole center) — everything now lays out at natural
   height in one scroll view; desktop branch unchanged.
+  **ANDROID UX PASS (2026-12-16, verified on-device)**: manual connection
+  UI hidden on Android (provider auto-connects to the single attached
+  tracker; desktop keeps Java-parity controls); tile values never
+  overflow on ANY platform (single line that shrinks to fit via
+  Expanded+FittedBox scaleDown — a wrapping 2-line value overflowed 1x1
+  tiles, as the G4 review predicted); immersive sticky fullscreen.
+  Pixel-verified portrait: tile grid renders, overflow-banner pixels
+  zero on all four tabs, Map tab loads live OSM tiles.
 - README v2 protocol section: done (features, protocol behaviour,
   threading model, test/bench commands).
 - **G5 exit:** GO (final review) with the bench now executed and passing;
