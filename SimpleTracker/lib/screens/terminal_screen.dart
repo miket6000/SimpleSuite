@@ -1,3 +1,5 @@
+import 'dart:io' show Platform;
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../providers/tracker_provider.dart';
@@ -53,28 +55,33 @@ class TerminalScreenState extends State<TerminalScreen> {
       padding: const EdgeInsets.all(16),
       child: Column(
         children: [
-          Row(children: [
-            Expanded(
-              child: DropdownButton<String>(
-                hint: const Text("Select Port"),
-                value: safeSelected,
-                isExpanded: true,
-                items: uniquePorts
-                    .map((p) => DropdownMenuItem(value: p, child: Text(p)))
-                    .toList(),
-                onChanged: (value) {
-                  provider.selectPort(value);
-                },
+          // Desktop only: manual port selection. On Android the provider
+          // auto-connects to the attached tracker, so this row is hidden
+          // and the screen is a pure log terminal.
+          if (!Platform.isAndroid)
+            Row(children: [
+              Expanded(
+                child: DropdownButton<String>(
+                  hint: const Text("Select Port"),
+                  value: safeSelected,
+                  isExpanded: true,
+                  items: uniquePorts
+                      .map((p) => DropdownMenuItem(value: p, child: Text(p)))
+                      .toList(),
+                  onChanged: (value) {
+                    provider.selectPort(value);
+                  },
+                ),
               ),
-            ),
-            const SizedBox(width: 16),
-            ElevatedButton(
-              onPressed: provider.isConnected
-                  ? provider.disconnect
-                  : provider.connect,
-              child: Text(provider.isConnected ? "Disconnect" : "Connect"),
-            )
-          ]),
+              const SizedBox(width: 16),
+              ElevatedButton(
+                onPressed: provider.isConnected
+                    ? provider.disconnect
+                    : provider.connect,
+                child: Text(
+                    provider.isConnected ? "Disconnect" : "Connect"),
+              )
+            ]),
           SizedBox(height: 16),
           Expanded(
             child: SerialDisplay(logs: _visibleLogs(provider.logs)),

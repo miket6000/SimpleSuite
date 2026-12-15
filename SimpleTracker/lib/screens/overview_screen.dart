@@ -1,3 +1,5 @@
+import 'dart:io' show Platform;
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -244,40 +246,46 @@ class _OverviewScreenState extends State<OverviewScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Text('Connection',
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-            const SizedBox(height: 8),
-            Row(children: [
-              Expanded(
-                child: DropdownButtonFormField<String>(
-                  initialValue: provider.selectedPort,
-                  hint: const Text('Select Port'),
-                  items: provider.availablePorts
-                      .map((p) => DropdownMenuItem(value: p, child: Text(p)))
-                      .toList(),
-                  onChanged: provider.isConnected
-                      ? null
-                      : (value) => provider.selectPort(value),
+            // Desktop keeps the manual connection section (Java parity).
+            // On Android the provider's port scanner auto-connects to the
+            // single attached tracker, so the dropdown/refresh/connect
+            // controls are noise there — hide the whole section.
+            if (!Platform.isAndroid) ...[
+              const Text('Connection',
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+              const SizedBox(height: 8),
+              Row(children: [
+                Expanded(
+                  child: DropdownButtonFormField<String>(
+                    initialValue: provider.selectedPort,
+                    hint: const Text('Select Port'),
+                    items: provider.availablePorts
+                        .map((p) => DropdownMenuItem(value: p, child: Text(p)))
+                        .toList(),
+                    onChanged: provider.isConnected
+                        ? null
+                        : (value) => provider.selectPort(value),
+                  ),
                 ),
+                const SizedBox(width: 8),
+                IconButton(
+                  tooltip: 'Refresh ports',
+                  onPressed: () => provider.selectPort(provider.selectedPort),
+                  icon: const Icon(Icons.refresh),
+                ),
+              ]),
+              const SizedBox(height: 8),
+              ElevatedButton(
+                onPressed: provider.state == TrackerState.connecting
+                    ? null
+                    : (provider.isConnected
+                        ? provider.disconnect
+                        : provider.connect),
+                child: Text(
+                    provider.isConnected ? 'Disconnect' : 'Connect'),
               ),
-              const SizedBox(width: 8),
-              IconButton(
-                tooltip: 'Refresh ports',
-                onPressed: () => provider.selectPort(provider.selectedPort),
-                icon: const Icon(Icons.refresh),
-              ),
-            ]),
-            const SizedBox(height: 8),
-            ElevatedButton(
-              onPressed: provider.state == TrackerState.connecting
-                  ? null
-                  : (provider.isConnected
-                      ? provider.disconnect
-                      : provider.connect),
-              child: Text(
-                  provider.isConnected ? 'Disconnect' : 'Connect'),
-            ),
-            const Divider(height: 32),
+              const Divider(height: 32),
+            ],
             const Text('Devices',
                 style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
             const SizedBox(height: 8),

@@ -482,16 +482,32 @@ class _TileCard extends StatelessWidget {
                         color: Colors.white70,
                       )),
                   const SizedBox(height: 2),
-                  Text(value ?? '—',
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: _baseValueFont * scale,
-                        fontWeight: FontWeight.w600,
-                        color: Colors.white,
-                      )),
+                  // One-line value that shrinks to fit the remaining tile
+                  // space instead of wrapping: a wrapping value plus the
+                  // title and unit lines overflows a 1x1 tile (on-device
+                  // finding + G4 note). Bounds are finite (fixed cell
+                  // size), so Expanded is safe here.
+                  Expanded(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        value ?? '—',
+                        maxLines: 1,
+                        softWrap: false,
+                        overflow: TextOverflow.visible,
+                        style: TextStyle(
+                          fontSize: _baseValueFont * scale,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                  ),
                   if (spec.unit != null && spec.unit!.isNotEmpty)
                     Text(spec.unit!,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontSize: _baseMetaFont * metaScale,
                           color: Colors.white60,

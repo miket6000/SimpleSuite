@@ -1,4 +1,7 @@
+import 'dart:io' show Platform;
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'screens/overview_screen.dart';
 import 'screens/map_screen.dart';
 import 'package:provider/provider.dart';
@@ -8,6 +11,12 @@ import 'screens/terminal_screen.dart';
 import 'widgets/status_bar.dart';
 
 void main() {
+  if (Platform.isAndroid) {
+    // Full screen: the tracker UI is dense and already uses the full
+    // display, so hide the system status bar and navigation buttons
+    // (sticky immersive — a swipe reveals them temporarily).
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+  }
   runApp(
     ChangeNotifierProvider(
       create: (_) => TrackerProvider(),
