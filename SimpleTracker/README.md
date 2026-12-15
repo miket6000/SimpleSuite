@@ -23,6 +23,25 @@ flutter build linux
 flutter build apk             # Android (usb_serial path)
 ```
 
+### Android setup (once per machine)
+
+The Android SDK pieces this project pins (compileSdk/targetSdk 36, NDK
+28.2.13676358 for Flutter 3.50.3) are installed by
+`utils/install-android-sdk.sh` (run with sudo; idempotent; prefers a
+system OpenJDK). Point Flutter at them once:
+
+```sh
+sudo ./utils/install-android-sdk.sh
+sudo chown -R $USER /opt/android-sdk   # lets Gradle self-provision extras
+flutter config --android-sdk /opt/android-sdk --jdk-dir /usr/lib/jvm/java-21-openjdk-amd64
+flutter build apk --debug
+```
+
+Notes: `usb_serial` must stay ≥ 0.6.0 (0.5.2's gradle script uses the
+removed `jcenter()` repository); `flutter_libserialport` is vendored
+under `third_party/` with its unused Android platform dropped (the app
+uses `usb_serial` on Android) — desktop builds are unchanged.
+
 ## Features
 
 - **Overview**: connection section (port dropdown, connect/disconnect),

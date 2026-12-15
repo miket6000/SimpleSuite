@@ -163,10 +163,25 @@ evidence against the Java reference and/or the V2 spec, and return
      pair. Pair/voltage legs retry around the known immediate-reply
      lossiness; GPS-fix observation is recorded but not required (sky
      view), the protocol gates are the renders/streams.
-- Android leg: **PENDING** (never compiled on this host — no Android SDK;
-  never exercised on-device). `flutter build apk` needs an SDK install;
-  the Android transport path (`usb_serial`, DTR/RTS asserted) is
-  type-checked by the analyzer but unverified on a device.
+- Android leg: **APK BUILT (2026-12-15)** — `flutter build apk --debug`
+  ✓ (147 MB debug APK, applicationId com.blueskindesign.simpletracker,
+  USB-host manifest + attach intent filter with the real tracker IDs
+  VID 0xCafe/PID 0x4000). Setup on this machine: Android SDK at
+  /opt/android-sdk (user-writable after `chown`; Gradle self-provisions
+  components — installed via `utils/install-android-sdk.sh`: cmdline-tools
+  latest, platform-tools, platforms android-36/35, build-tools 36.0.0 +
+  36.1.0, NDK 28.2.13676358), system OpenJDK 21, `flutter config
+  --android-sdk/--jdk-dir`. Platform modernization required for the
+  current toolchain (Gradle 9.5 / AGP 9.3.1 / Kotlin 2.4.20, the
+  flutter 3.50.3 template pins): `android/` regenerated from the current
+  template with app bits re-applied (applicationId, USB manifest,
+  device_filter); `usb_serial` bumped 0.5.2 → 0.6.0 (0.5.2's gradle script
+  uses jcenter(), removed in Gradle 9; API surface verified unchanged);
+  `flutter_libserialport` vendored to `third_party/` with its unused
+  android platform dropped (same jcenter issue; desktop uses it, Android
+  uses usb_serial). **REMAINING: on-device verification** (install the
+  APK on a phone with an OTG cable + tracker, verify the usb_serial
+  transport, DTR/RTS and discovery/pairing live).
 - README v2 protocol section: done (features, protocol behaviour,
   threading model, test/bench commands).
 - **G5 exit:** GO (final review) with the bench now executed and passing;
