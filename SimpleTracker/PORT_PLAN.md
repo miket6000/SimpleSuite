@@ -186,6 +186,16 @@ evidence against the Java reference and/or the V2 spec, and return
   clean logcat (no flutter/usb_serial errors). Remaining: a live OTG
   session — tracker plugged into the phone — exercising the usb_serial
   transport, DTR/RTS assert and the USB_DEVICE_ATTACHED flow live.
+  **ON-DEVICE RENDER FIXES (2026-12-15)**: two phone-width defects found
+  via the on-device session (user symptom report + adb screencap pixel
+  analysis: striped-overflow banner measured 776 px bottom-right, tile
+  coverage 1.6%) and fixed + re-verified on the phone (grid coverage
+  35.2%, zero banner pixels, clean logcat): (1) StatusBar Rows → Wrap
+  (state/fields + indicators needed ~600dp on a ~400dp screen);
+  (2) Overview narrow layout: the <900dp branch nested the Expanded
+  grid section inside a SingleChildScrollView (unbounded-height flex
+  error killed the whole center) — everything now lays out at natural
+  height in one scroll view; desktop branch unchanged.
 - README v2 protocol section: done (features, protocol behaviour,
   threading model, test/bench commands).
 - **G5 exit:** GO (final review) with the bench now executed and passing;
