@@ -179,9 +179,13 @@ evidence against the Java reference and/or the V2 spec, and return
   uses jcenter(), removed in Gradle 9; API surface verified unchanged);
   `flutter_libserialport` vendored to `third_party/` with its unused
   android platform dropped (same jcenter issue; desktop uses it, Android
-  uses usb_serial). **REMAINING: on-device verification** (install the
-  APK on a phone with an OTG cable + tracker, verify the usb_serial
-  transport, DTR/RTS and discovery/pairing live).
+  uses usb_serial). **ON-DEVICE (2026-12-15): INSTALLED + LAUNCHED
+  VERIFIED** — `adb install` onto the attached Samsung SM-A346E (Galaxy
+  A34), package com.blueskindesign.simpletracker v0.1.0 (minSdk 24,
+  targetSdk 36); app launches, renders at the expected 1 Hz steady state,
+  clean logcat (no flutter/usb_serial errors). Remaining: a live OTG
+  session — tracker plugged into the phone — exercising the usb_serial
+  transport, DTR/RTS assert and the USB_DEVICE_ATTACHED flow live.
 - README v2 protocol section: done (features, protocol behaviour,
   threading model, test/bench commands).
 - **G5 exit:** GO (final review) with the bench now executed and passing;
