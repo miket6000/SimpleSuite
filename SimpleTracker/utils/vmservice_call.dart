@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 /// Calls a Flutter VM service extension over the VM service websocket.
-/// Usage: dart vmservice_call.dart <wsUrl> <method>
+/// Usage: `dart vmservice_call.dart <wsUrl> <method>`
 void main(List<String> args) async {
   final wsUrl = args[0];
   final method = args[1];

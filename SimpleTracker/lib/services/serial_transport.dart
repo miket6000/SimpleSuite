@@ -303,7 +303,10 @@ class _DesktopSerialImpl with _TransportBase implements SerialTransport {
       try {
         _port!.config = config;
       } catch (error) {
-        debugPrint(error.toString());
+        // A failed DTR/RTS assert leaves the port open but the firmware
+        // silent (TX is DTR-gated) — surface it via the transport error
+        // channel (Serial view + log file) instead of swallowing it.
+        deliverError(error);
       }
 
       resetDoneLatch();
@@ -364,7 +367,7 @@ class _DesktopSerialImpl with _TransportBase implements SerialTransport {
   Future<void> dispose() async => closePort();
 }
 
-/// Android implementation using usb_serial 0.5.2 (byte-raw).
+/// Android implementation using usb_serial ^0.6.0 (byte-raw).
 class _AndroidSerialImpl with _TransportBase implements SerialTransport {
   UsbPort? _port;
   StreamSubscription<dynamic>? _inputSub;

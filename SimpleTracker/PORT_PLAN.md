@@ -1,6 +1,6 @@
 # Flutter V2 Port Plan — SimpleTracker (Dart) ← SimpleTrackerJava (reference)
 
-Status: **COMPLETE through on-device verification (commits 69d0273, b1b4de1)** — P0–P4 gate-approved; G5 closed with a PASSING hardware bench (2026-12-15); live OTG USB confirmed (2026-12-16); on-device fixes: BearingOverlay nested-Positioned crash (grey map when BOTH fixes exist), LoggingService fire-and-forget write chain (connect stall on phone storage), small-tile meta-font overflow, post-dispose notify guard. **User-verified on the Samsung A34 (2026-12-16): map renders with both overlays, layer dropdown tappable, tile text scales, drag + resize work.** Remaining: README v2 section + final Phase 5 gate; backlog per-channel sweep.
+Status: **PORT COMPLETE — G5 final gate ACCEPTED 2026-12-16 (accept with notes)** — P0–P5 all gate-approved; G5 closed with a PASSING hardware bench (2026-12-15), live OTG USB confirmed, and on-device fixes user-verified on the Samsung A34 (2026-12-16): map renders with both overlays, layer dropdown tappable, tile text scales, drag + resize work. Final gate review: protocol byte-for-byte identical to the Java reference, no blockers/majors; minors fixed (DTR/RTS error surfaced, stale version comment, analyzer baseline 16 all-deprecated); backlogged (desktop partial-write drain, pair watchdog, Android transport failure-mode tests). README v2 section current.
 Source of truth for behaviour: `SimpleTrackerJava/` (gate-approved V2 app, tag
 `protocol-v2-app`, plus `c15bbe9` overview customisation) and the live V2 spec
 `/home/mike/Projects/SimpleTracker/docs/COMMUNICATION_SPEC_V2.md`.
@@ -132,7 +132,7 @@ evidence against the Java reference and/or the V2 spec, and return
   parity matrix from the inventories; every Java capability accounted for
   (implemented / consciously out of scope per D1–D4).
 
-### Phase 5 — Hardware & docs (gate G5, final) — **BENCH PASSED 2026-12-15**
+### Phase 5 — Hardware & docs (gate G5, final) — **BENCH PASSED 2026-12-15; FINAL GATE ACCEPTED 2026-12-16**
 - Bench transcript (flutter test on the real desktop stack, units
   d0f85e68 = GS on hub port 1, ecceb7e8 = remote on port 2):
   - `connected: gsUid=d0f85e68 caps=0xb` (§5.4 sequence incl. uid=0
@@ -205,7 +205,22 @@ evidence against the Java reference and/or the V2 spec, and return
   Pixel-verified portrait: tile grid renders, overflow-banner pixels
   zero on all four tabs, Map tab loads live OSM tiles.
 - README v2 protocol section: done (features, protocol behaviour,
-  threading model, test/bench commands).
+  threading model, test/bench commands) and refreshed after the tile/tab
+  ergonomics rounds (commit 6be97fa).
+- **FINAL GATE (2026-12-16): ACCEPT WITH NOTES** — independent critical
+  review of the complete port: test suite re-run (65 passed + 1 skipped),
+  analyzer verified, whole Dart v2/transport/service/provider/UI stack
+  diff-read against the Java reference function-by-function. Protocol
+  byte-for-byte identical (CRC, frame codec, session, events, GpsPacket,
+  services); only intentional deviation: EVT_LORA_RX overrun drops the
+  event instead of Java's zero-padding (correct + test-asserted). No
+  blockers, no majors. Minors closed on the spot: DTR/RTS config failure
+  now surfaces via the transport error channel (was silently swallowed),
+  stale usb_serial 0.5.2 comment corrected to ^0.6.0, analyzer baseline
+  reduced 19 → 16 (all `deprecated_member_use`). Backlogged from the
+  review: desktop libserialport write() ignores partial-write counts
+  (loop/sp_blocking_write under USB backpressure), pair watchdog, Android
+  transport failure-mode tests.
 - **G5 exit:** GO (final review) with the bench now executed and passing;
   reviewer notes folded in (map overlay wording, one-in-flight wording,
   runbook build prerequisite, D3 web wording).
@@ -215,3 +230,9 @@ evidence against the Java reference and/or the V2 spec, and return
 - Settings persistence (device caps bit 2 = 0; SETTINGS_SAVE/RELOAD).
 - DEBUG_MODE UI hook, SEND_AIR UI, radio config UI (Java parity: none).
 - Web target.
+- From the final-gate review (2026-12-16): desktop libserialport `write()`
+  ignores the partial-write return count — drain the remainder or use a
+  bounded blocking write so frames survive USB backpressure (Java's
+  jSerialComm write is blocking). Pair watchdog (no local timeout if
+  firmware never emits PAIR_STATUS and telemetry never flows). Android
+  usb_serial failure-mode test matrix (unplug mid-op, permission revoke).

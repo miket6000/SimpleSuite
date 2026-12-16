@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/gestures.dart';
-import 'package:flutter/rendering.dart';
 
 /// Recognizer for grid tiles: on a MOUSE the drag claims the pointer
 /// immediately (Java desktop parity — click and drag); on TOUCH the drag
