@@ -1,4 +1,5 @@
 import 'dart:io' show Platform;
+import 'dart:math' show min;
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -6,6 +7,7 @@ import 'package:provider/provider.dart';
 import '../models/app_state.dart';
 import '../providers/tracker_provider.dart';
 import '../ui/tile_catalog.dart';
+import '../ui/edit_mode.dart';
 import '../ui/tile_grid_view.dart';
 import '../ui/tile_layout.dart';
 import '../ui/tile_layout_store.dart';
@@ -25,7 +27,16 @@ class _OverviewScreenState extends State<OverviewScreen> {
   TileLayout _layout = TileLayout.defaultLayout();
   bool _layoutLoaded = false;
   bool _editing = false;
+  final ScrollController _narrowScroll = ScrollController();
+  final GlobalKey _gridSectionKey = GlobalKey();
   int _columns = 3;
+
+  @override
+  void dispose() {
+    _narrowScroll.dispose();
+    overviewEditing.value = false;
+    super.dispose();
+  }
 
   @override
   void initState() {
@@ -63,6 +74,9 @@ class _OverviewScreenState extends State<OverviewScreen> {
       remoteFix: provider.telemetry?.remoteFix,
       lastPacketAge: provider.lastPacketAge,
       remoteOnline: provider.isRemoteOnline,
+      state: provider.state,
+      groundStationUid: provider.groundStationUid,
+      selectedRemoteUid: provider.selectedRemoteUID,
     );
 
     final sidebar = _buildSidebar(context, provider);
@@ -73,18 +87,7 @@ class _OverviewScreenState extends State<OverviewScreen> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _buildHeader(provider),
-        _layoutLoaded
-            ? FittedBox(
-                fit: BoxFit.scaleDown,
-                alignment: Alignment.topLeft,
-                child: TileGridView(
-                  layout: _layout,
-                  editable: _editing,
-                  snapshot: snapshot,
-                  onLayoutChanged: _layoutChanged,
-                ),
-              )
-            : const SizedBox.shrink(),
+        _buildScaledGrid(snapshot),
         // QR lives on the map screen in the Java reference; keep the
         // overview QR too (Flutter-native extra) fed by the remote fix.
         Padding(
@@ -103,10 +106,20 @@ class _OverviewScreenState extends State<OverviewScreen> {
         // natural height inside ONE scroll view. No Expanded here — an
         // Expanded under an unbounded-height Column is a flex error that
         // breaks the whole center section on phones (on-device finding).
+        //
+        // In edit mode page scrolling is disabled: its vertical drag
+        // recognizer competes with the tile drags in the gesture arena
+        // and consumes them (on-device finding). Entering edit mode
+        // scrolls the grid into view instead.
         return SingleChildScrollView(
+          controller: _narrowScroll,
+          physics: _editing ? const NeverScrollableScrollPhysics() : null,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [sidebar, gridSection],
+            children: [
+              sidebar,
+              KeyedSubtree(key: _gridSectionKey, child: gridSection),
+            ],
           ),
         );
       }
@@ -132,6 +145,29 @@ class _OverviewScreenState extends State<OverviewScreen> {
     });
   }
 
+  /// Scales the grid down to the available width with Transform.scale —
+  /// hit-test-aware, unlike FittedBox (whose proxy hit-testing ignores the
+  /// child's scale and broke tile taps/drags on scaled-down grids).
+  Widget _buildScaledGrid(TileSnapshot snapshot) {
+    if (!_layoutLoaded) return const SizedBox.shrink();
+    return LayoutBuilder(builder: (context, constraints) {
+      final natural = TileGridView.naturalSize(
+          layout: _layout, editable: _editing);
+      final scale = constraints.maxWidth.isFinite
+          ? min(1.0, constraints.maxWidth / natural.width)
+          : 1.0;
+      // native layout scale — the widget itself lays out at the scaled
+      // size (hit tests + drag deltas exact). No paint-time wrappers.
+      return TileGridView(
+        layout: _layout,
+        editable: _editing,
+        snapshot: snapshot,
+        scale: scale,
+        onLayoutChanged: _layoutChanged,
+      );
+    });
+  }
+
   // ------------------------------------------------------------- header
 
   Widget _buildHeader(TrackerProvider provider) {
@@ -141,7 +177,19 @@ class _OverviewScreenState extends State<OverviewScreen> {
         child: Align(
           alignment: Alignment.centerRight,
           child: OutlinedButton(
-            onPressed: () => setState(() => _editing = true),
+            onPressed: () {
+              setState(() => _editing = true);
+              overviewEditing.value = true; // freeze page scroll + tab swipe
+              // the page can no longer scroll by hand mid-edit: bring the
+              // grid into view
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                final ctx = _gridSectionKey.currentContext;
+                if (ctx != null) {
+                  Scrollable.ensureVisible(ctx,
+                      duration: const Duration(milliseconds: 300));
+                }
+              });
+            },
             child: const Text('Customise'),
           ),
         ),
@@ -219,7 +267,10 @@ class _OverviewScreenState extends State<OverviewScreen> {
             style: TextStyle(fontSize: 12, color: Colors.white54),
           ),
           FilledButton(
-            onPressed: () => setState(() => _editing = false),
+            onPressed: () {
+              setState(() => _editing = false);
+              overviewEditing.value = false; // re-enable scroll + tab swipe
+            },
             child: const Text('Done'),
           ),
         ],

@@ -7,7 +7,10 @@ void main() {
   test('default layout is three columns of single tiles', () {
     final l = TileLayout.defaultLayout();
     expect(l.columns, 3);
-    expect(l.placements, hasLength(TileCatalog.all.length));
+    // the default layout carries exactly the Java-parity tiles; the
+    // status-bar-recovery tiles are palette-only
+    expect(l.placements, hasLength(TileCatalog.keysInDefaultOrder().length));
+    expect(TileCatalog.all.length, greaterThan(l.placements.length));
     for (final p in l.placements) {
       expect(p.colSpan, 1);
       expect(p.rowSpan, 1);
@@ -16,6 +19,9 @@ void main() {
     // row-major: fix,0,0 satellites,1,0 ...
     expect(l.find('fix'), const TilePlacement('fix', 0, 0, 1, 1));
     expect(l.find('satellites'), const TilePlacement('satellites', 1, 0, 1, 1));
+    // palette-only tiles are NOT in the default layout
+    expect(l.find('local_fix'), isNull);
+    expect(l.find('connection'), isNull);
   });
 
   test('put rejects overlaps and out-of-bounds', () {

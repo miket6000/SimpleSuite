@@ -29,13 +29,38 @@ final class TileGridView extends StatefulWidget {
   final TileSnapshot snapshot;
   final void Function(TileLayout layout)? onLayoutChanged;
 
+  /// Layout scale (≤ 1 on phone widths): every cell size, gap, pad, tile
+  /// font and the grid's own extent are multiplied by it, so the grid lays
+  /// out natively at the scaled size — hit tests and drag deltas stay
+  /// exact. Do NOT scale it from outside (SizedBox/Transform.scale/FittedBox
+  /// squash the layout while the internal geometry still assumes natural
+  /// coordinates — that broke tile taps/drags on the phone).
+  final double scale;
+
   const TileGridView({
     super.key,
     required this.layout,
     required this.editable,
     required this.snapshot,
+    this.scale = 1.0,
     this.onLayoutChanged,
   });
+
+  /// The natural (unscaled) pixel size of the grid for the given layout —
+  /// used by callers that scale the grid to fit (Transform.scale) and need
+  /// the pre-scale layout size. Do NOT use FittedBox for that: it is a
+  /// proxy box whose hit-testing ignores the child's scale, so all tile
+  /// taps/drags land in the wrong place once the grid is scaled
+  /// (on-device finding).
+  static Size naturalSize({required TileLayout layout, required bool editable}) {
+    final cols = layout.columns;
+    final rows = layout.rows() + (editable ? _editExtraRows : 0);
+    return Size(
+      pad * 2 + cols * cellW + (cols - 1) * gap,
+      pad * 2 + rows * cellH + (rows - 1) * gap,
+    );
+  }
+
 
   @override
   State<TileGridView> createState() => _TileGridViewState();
@@ -70,26 +95,28 @@ class _TileGridViewState extends State<TileGridView> {
   }
 
   // ------------------------------------------------------------- geometry
+  // All cell geometry is multiplied by the layout scale, so the widget
+  // lays out natively at its scaled size (hit tests + drag deltas exact).
 
-  double _x(int col) => TileGridView.pad + col * (TileGridView.cellW + TileGridView.gap);
-  double _y(int row) => TileGridView.pad + row * (TileGridView.cellH + TileGridView.gap);
-  double _w(int colSpan) =>
-      colSpan * TileGridView.cellW + (colSpan - 1) * TileGridView.gap;
-  double _h(int rowSpan) =>
-      rowSpan * TileGridView.cellH + (rowSpan - 1) * TileGridView.gap;
+  double get _s => widget.scale;
+  double get _cw => TileGridView.cellW * _s;
+  double get _ch => TileGridView.cellH * _s;
+  double get _g => TileGridView.gap * _s;
+  double get _p => TileGridView.pad * _s;
+
+  double _x(int col) => _p + col * (_cw + _g);
+  double _y(int row) => _p + row * (_ch + _g);
+  double _w(int colSpan) => colSpan * _cw + (colSpan - 1) * _g;
+  double _h(int rowSpan) => rowSpan * _ch + (rowSpan - 1) * _g;
 
   int get _gridRows =>
       widget.layout.rows() + (widget.editable ? TileGridView._editExtraRows : 0);
 
   int _clampCol(double px) =>
-      ((px - TileGridView.pad) / (TileGridView.cellW + TileGridView.gap))
-          .floor()
-          .clamp(0, widget.layout.columns - 1);
+      ((px - _p) / (_cw + _g)).floor().clamp(0, widget.layout.columns - 1);
 
   int _clampRow(double py) =>
-      ((py - TileGridView.pad) / (TileGridView.cellH + TileGridView.gap))
-          .floor()
-          .clamp(0, _gridRows - 1);
+      ((py - _p) / (_ch + _g)).floor().clamp(0, _gridRows - 1);
 
   // ------------------------------------------------------------- mutations
 
@@ -124,10 +151,8 @@ class _TileGridViewState extends State<TileGridView> {
   Widget build(BuildContext context) {
     final cols = widget.layout.columns;
     final rows = _gridRows;
-    final gridW =
-        TileGridView.pad * 2 + cols * TileGridView.cellW + (cols - 1) * TileGridView.gap;
-    final gridH =
-        TileGridView.pad * 2 + rows * TileGridView.cellH + (rows - 1) * TileGridView.gap;
+    final gridW = _p * 2 + cols * _cw + (cols - 1) * _g;
+    final gridH = _p * 2 + rows * _ch + (rows - 1) * _g;
 
     final children = <Widget>[];
 
@@ -139,8 +164,8 @@ class _TileGridViewState extends State<TileGridView> {
             children.add(Positioned(
               left: _x(col),
               top: _y(row),
-              width: TileGridView.cellW,
-              height: TileGridView.cellH,
+              width: _cw,
+              height: _ch,
               child: const IgnorePointer(child: _DashedCell()),
             ));
           }
@@ -279,6 +304,7 @@ class _TileGridViewState extends State<TileGridView> {
           : null,
       child: _TileCard(
         spec: spec,
+        scale: widget.scale,
         value: spec.value(widget.snapshot),
         good: spec.good?.call(widget.snapshot),
         editable: widget.editable,
@@ -299,6 +325,8 @@ class _TileGridViewState extends State<TileGridView> {
   }
 
   void _dragStart(TilePlacement tp, DragStartDetails d) {
+    // ignore: avoid_print
+    print('DRAG-START key=${tp.key} local=${d.localPosition}');
     _cancelGesture();
     setState(() {
       _dragKey = tp.key;
@@ -310,6 +338,8 @@ class _TileGridViewState extends State<TileGridView> {
   }
 
   void _dragUpdate(DragUpdateDetails d) {
+    // ignore: avoid_print
+    print('DRAG-UPDATE local=${d.localPosition}');
     final p = widget.layout.find(_dragKey!);
     if (p == null) return;
     setState(() {
@@ -328,6 +358,8 @@ class _TileGridViewState extends State<TileGridView> {
   }
 
   void _dragEnd(DragEndDetails d) {
+    // ignore: avoid_print
+    print('DRAG-END pending=($_pendingCol,$_pendingRow) valid=$_pendingValid');
     final key = _dragKey!;
     final p = widget.layout.find(key);
     _dragKey = null;
@@ -364,12 +396,10 @@ class _TileGridViewState extends State<TileGridView> {
     final dy = d.localPosition.dy - _resizeStartLocal.dy;
     setState(() {
       _pendingW = (_resizeStartW +
-              ((dx + TileGridView.gap) / (TileGridView.cellW + TileGridView.gap))
-                  .floor())
+              ((dx + _g) / (_cw + _g)).floor())
           .clamp(1, widget.layout.columns - p.col);
       _pendingH = (_resizeStartH +
-              ((dy + TileGridView.gap) / (TileGridView.cellH + TileGridView.gap))
-                  .floor())
+              ((dy + _g) / (_ch + _g)).floor())
           .clamp(1, TileLayout.maxColumns);
       _pendingValid =
           widget.layout.isFree(p.col, p.row, _pendingW, _pendingH, p.key);
@@ -407,6 +437,7 @@ final class _Highlight {
 /// The stat card itself: label + big value + optional unit + edit chrome.
 class _TileCard extends StatelessWidget {
   final TileCatalog spec;
+  final double scale;
   final String? value;
   final bool? good;
   final bool editable;
@@ -421,8 +452,11 @@ class _TileCard extends StatelessWidget {
   static const _baseMetaFont = 14.0;
   static const _maxScale = 3.0;
 
+  double scaleFloor() => scale;
+
   const _TileCard({
     required this.spec,
+    required this.scale,
     required this.value,
     required this.good,
     required this.editable,
@@ -439,13 +473,19 @@ class _TileCard extends StatelessWidget {
     return LayoutBuilder(builder: (context, constraints) {
       // Content scales with the tile's pixel size (Java fontScale =
       // sqrt(area ratio) clamped 1..3; meta text grows at 0.4× the rate).
+      // Java fontScale = sqrt(area ratio vs the BASE 1x1 cell), clamped
+      // to [layoutScale .. 3]: a 1x1 tile at layout scale s renders its
+      // text at s (the grid is laid out natively at the scaled size), and
+      // larger spans zoom above that.
       final area = constraints.maxWidth > 0 && constraints.maxHeight > 0
           ? (constraints.maxWidth * constraints.maxHeight) /
               (TileGridView.cellW * TileGridView.cellH)
           : 1.0;
-      // Java fontScale = sqrt(area ratio) clamped 1..3
-      final scale =
-          (area <= 0 ? 1.0 : sqrt(area)).clamp(1.0, _maxScale).toDouble();
+      final scale = (area <= 0
+              ? 1.0
+              : sqrt(area))
+          .clamp(scaleFloor(), _maxScale)
+          .toDouble();
       final metaScale = (scale - 1) * 0.4 + 1;
       final isBad = !(good ?? true);
 

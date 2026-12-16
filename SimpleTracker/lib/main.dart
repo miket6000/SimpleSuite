@@ -6,9 +6,9 @@ import 'screens/overview_screen.dart';
 import 'screens/map_screen.dart';
 import 'package:provider/provider.dart';
 import 'providers/tracker_provider.dart';
+import 'ui/edit_mode.dart';
 import 'screens/settings_screen.dart';
 import 'screens/terminal_screen.dart';
-import 'widgets/status_bar.dart';
 
 void main() {
   if (Platform.isAndroid) {
@@ -53,34 +53,36 @@ class MyHomePage extends StatefulWidget {
 class MyHomePageState extends State<MyHomePage> {
   @override
   Widget build(BuildContext context) {
-    final provider = Provider.of<TrackerProvider>(context);
     return Scaffold(
-      appBar: AppBar(
-        title: Text('SimpleTracker'),
-        bottom: TabBar(
-          tabs: [
-            Tab(icon: Icon(Icons.home), text: "Overview"),
-            Tab(icon: Icon(Icons.map), text: "Map"),
-            // Channel scan removed for V2 (D1): the Overview discovery
-            // scan replaces it (Java reference parity).
-            Tab(icon: Icon(Icons.settings), text: "Settings"),
-            Tab(icon: Icon(Icons.text_fields_rounded), text: "Serial Connection"),
+      // No AppBar: the title bar is removed to free screen estate (field
+      // ergonomics). Navigation lives in a bottom TabBar — the same strip
+      // the removed status bar used to occupy, so no net estate loss.
+      //
+      // While the Overview tile grid is in edit mode, tab-swiping is
+      // disabled: its horizontal drag recognizer competes with the tile
+      // drags in the gesture arena and consumes them (on-device finding).
+      // Tapping tabs still switches.
+      body: ValueListenableBuilder<bool>(
+        valueListenable: overviewEditing,
+        builder: (context, editing, _) => TabBarView(
+          physics: editing ? const NeverScrollableScrollPhysics() : null,
+          children: [
+            OverviewScreen(),
+            MapScreen(),
+            SettingPage(),
+            TerminalScreen(),
           ],
         ),
       ),
-      body: TabBarView(
-        children: [
-          OverviewScreen(),
-          MapScreen(),
-          SettingPage(),
-          TerminalScreen(),
+      bottomNavigationBar: TabBar(
+        tabs: [
+          Tab(icon: Icon(Icons.home), text: "Overview"),
+          Tab(icon: Icon(Icons.map), text: "Map"),
+          // Channel scan removed for V2 (D1): the Overview discovery
+          // scan replaces it (Java reference parity).
+          Tab(icon: Icon(Icons.settings), text: "Settings"),
+          Tab(icon: Icon(Icons.text_fields_rounded), text: "Serial"),
         ],
-      ),
-      bottomNavigationBar: StatusBar(
-        isGpsFix: provider.remotePacketHasFix && provider.isConnected && provider.isRemoteOnline,
-        isTrackerOnline: provider.isRemoteOnline && provider.isConnected,
-        isLocalGPSFix: provider.telemetry?.localFix?.hasFix ?? false,
-        isConnected: provider.isConnected,
       ),
     );
   }
