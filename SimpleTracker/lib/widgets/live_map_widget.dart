@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_map_cache/flutter_map_cache.dart';
@@ -12,15 +14,22 @@ import 'map/map_marker.dart';
 import 'map/info_overlay.dart';
 
 enum MapLayer {
-  satellite('Satellite', 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'),
+  satellite('Satellite',
+      'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'),
   openStreetMap('OSM', 'https://tile.openstreetmap.org/{z}/{x}/{y}.png'),
-  terrain('Terrain', 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}');
+  terrain('Terrain',
+      'https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}');
 
   final String label;
   final String urlTemplate;
 
   const MapLayer(this.label, this.urlTemplate);
 }
+
+// Session-level layer memory: the user's pick survives widget recreation
+// (tab swipes, telemetry-driven rebuilds) but resets on app restart, where
+// the default applies again.
+MapLayer _sessionMapLayer = MapLayer.satellite;
 
 class LiveMapWidget extends StatefulWidget {
   final double? latitude;
@@ -34,6 +43,11 @@ class LiveMapWidget extends StatefulWidget {
   final int? trackerRssi;
   final double? trackerVerticalVelocity;
 
+  /// Test seam: when set, the map uses this provider directly instead of
+  /// waiting for the async [CachedTileProvider] (which needs path_provider
+  /// and the network). Always null in production.
+  final TileProvider? tileProviderOverride;
+
   const LiveMapWidget({
     super.key,
     required this.latitude,
@@ -46,6 +60,7 @@ class LiveMapWidget extends StatefulWidget {
     this.localLabel,
     this.trackerRssi,
     this.trackerVerticalVelocity,
+    this.tileProviderOverride,
   });
 
   @override
@@ -54,8 +69,12 @@ class LiveMapWidget extends StatefulWidget {
 
 class _LiveMapWidgetState extends State<LiveMapWidget> {
   late final MapController _mapController;
-  MapLayer _selectedLayer = MapLayer.openStreetMap;
-  late Future<CachedTileProvider> _tileProviderFuture;
+  MapLayer _selectedLayer = _sessionMapLayer;
+  // Null when a [LiveMapWidget.tileProviderOverride] is injected (tests);
+  // otherwise completes with the file-caching tile provider.
+  late final Future<CachedTileProvider>? _tileProviderFuture;
+  // Failed-tile load retry bookkeeping, keyed by tile-image identity.
+  final Expando<int> _tileLoadAttempts = Expando<int>();
   // Java MapView parity: auto-center ONCE on the first fix (prefers the
   // local ground-station fix), then the user stays in control.
   bool _autoCentered = false;
@@ -65,7 +84,8 @@ class _LiveMapWidgetState extends State<LiveMapWidget> {
     super.initState();
     _mapController = MapController();
     // Initialize the file-based cache store for offline tile support
-    _tileProviderFuture = _initializeTileProvider();
+    _tileProviderFuture =
+        widget.tileProviderOverride != null ? null : _initializeTileProvider();
   }
 
   @override
@@ -106,10 +126,7 @@ class _LiveMapWidgetState extends State<LiveMapWidget> {
 
     if (!hasRemote && !hasLocal) {
       return Container(
-        decoration: BoxDecoration(
-          color: Colors.grey[200],
-          borderRadius: BorderRadius.circular(8),
-        ),
+        color: Colors.grey[200],
         child: const Center(
           child: Text('No position available'),
         ),
@@ -145,119 +162,171 @@ class _LiveMapWidgetState extends State<LiveMapWidget> {
     final LatLng? localPosition =
         hasLocal ? LatLng(widget.localLatitude!, widget.localLongitude!) : null;
 
-    return FutureBuilder<CachedTileProvider>(
-      future: _tileProviderFuture,
-      builder: (context, snapshot) {
-        final tileProvider = snapshot.data;
+    // Format vertical velocity
+    String vsValue;
+    if (widget.trackerVerticalVelocity != null) {
+      final v = widget.trackerVerticalVelocity!;
+      final sign = v > 0 ? '+' : (v < 0 ? '−' : '');
+      vsValue = '$sign${v.abs().toStringAsFixed(1)} m/s';
+    } else {
+      vsValue = '—';
+    }
 
-        // Format vertical velocity
-        String vsValue;
-        if (widget.trackerVerticalVelocity != null) {
-          final v = widget.trackerVerticalVelocity!;
-          final sign = v > 0 ? '+' : (v < 0 ? '−' : '');
-          vsValue = '$sign${v.abs().toStringAsFixed(1)} m/s';
-        } else {
-          vsValue = '—';
-        }
+    // Format RSSI
+    String rssiValue =
+        widget.trackerRssi != null ? '${widget.trackerRssi} dBm' : '—';
 
-        // Format RSSI
-        String rssiValue = widget.trackerRssi != null ? '${widget.trackerRssi} dBm' : '—';
+    // The tile provider is created asynchronously (file cache init). Do NOT
+    // build the FlutterMap before it is ready: a TileLayer created with a
+    // fallback provider keeps its already-created tiles bound to that
+    // fallback, and TileLayer does not reload tiles when the provider
+    // changes — tiles that failed on the fallback are never retried, which
+    // left the map blank after recreation until the user changed zoom.
+    final Widget mapChild;
+    if (widget.tileProviderOverride != null) {
+      mapChild = _buildMap(
+        widget.tileProviderOverride!,
+        mapCenter: mapCenter,
+        markers: markers,
+      );
+    } else {
+      mapChild = FutureBuilder<CachedTileProvider>(
+        future: _tileProviderFuture,
+        builder: (context, snapshot) {
+          if (!snapshot.hasData) return const SizedBox.expand();
+          return _buildMap(
+            snapshot.data!,
+            mapCenter: mapCenter,
+            markers: markers,
+          );
+        },
+      );
+    }
 
-        return SizedBox.expand(
-          child: Stack(
-            children: [
-              Container(
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: Colors.grey[300]!),
-                ),
-                clipBehavior: Clip.antiAlias,
-                child: FlutterMap(
-                  mapController: _mapController,
-                  options: MapOptions(
-                    initialCenter: mapCenter,
-                    initialZoom: 16,
-                    minZoom: 1,
-                    maxZoom: 19,
-                    interactionOptions: const InteractionOptions(
-                      flags: InteractiveFlag.all & ~InteractiveFlag.rotate,
-                      enableMultiFingerGestureRace: false,
-                    ),
-                    onPositionChanged:
-                        (MapPosition position, bool hasGesture) {},
-                  ),
-                  children: [
-                    TileLayer(
-                      urlTemplate: _selectedLayer.urlTemplate,
-                      userAgentPackageName: 'com.example.gps_tracker',
-                      maxNativeZoom: 18,
-                      subdomains: const ['a', 'b', 'c'],
-                      tileProvider: tileProvider ?? NetworkTileProvider(),
-                    ),
-                    MarkerLayer(markers: markers),
-                  ],
-                ),
-              ),
-              MapLayerSelector(
-                key: const ValueKey('map-layer-selector'),
-                selectedLayer: _selectedLayer,
-                onSelected: (layer) => setState(() => _selectedLayer = layer),
-              ),
-              MapCenterButtons(
-                key: const ValueKey('map-center-buttons'),
-                remotePosition: remotePosition,
-                localPosition: localPosition,
-                mapController: _mapController,
-              ),
-              if (hasRemote && hasLocal)
-                Positioned(
-                  key: const ValueKey('bearing-overlay'),
-                  top: 8,
-                  left: 8,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      BearingOverlay(
-                        localLatitude: widget.localLatitude,
-                        localLongitude: widget.localLongitude,
-                        remoteLatitude: widget.latitude,
-                        remoteLongitude: widget.longitude,
-                        localAltitude: widget.localAltitude,
-                        remoteAltitude: widget.trackerAltitude,
-                      ),
-                      if (hasRemote) ...[
-                        const SizedBox(height: 8),
-                        InfoOverlay(
-                          label: 'V/S:',
-                          value: vsValue,
-                        ),
-                        const SizedBox(height: 8),
-                        InfoOverlay(
-                          label: 'RSSI:',
-                          value: rssiValue,
-                        ),
-                        const SizedBox(height: 8),
-                        // Altitude delta overlay
-                        InfoOverlay(
-                          label: 'Alt:',
-                          value: () {
-                            if (widget.trackerAltitude != null && widget.localAltitude != null) {
-                              final diff = widget.trackerAltitude! - widget.localAltitude!;
-                              final sign = diff > 0 ? '+' : (diff < 0 ? '−' : '');
-                              return '$sign${diff.abs().toStringAsFixed(1)} m';
-                            } else {
-                              return '—';
-                            }
-                          }(),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-            ],
+    return SizedBox.expand(
+      child: Stack(
+        children: [
+          mapChild,
+          MapLayerSelector(
+            key: const ValueKey('map-layer-selector'),
+            selectedLayer: _selectedLayer,
+            onSelected: (layer) => setState(() {
+              _selectedLayer = layer;
+              _sessionMapLayer = layer;
+            }),
           ),
-        );
-      },
+          MapCenterButtons(
+            key: const ValueKey('map-center-buttons'),
+            remotePosition: remotePosition,
+            localPosition: localPosition,
+            mapController: _mapController,
+          ),
+          if (hasRemote && hasLocal)
+            Positioned(
+              key: const ValueKey('bearing-overlay'),
+              top: 8,
+              left: 8,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  BearingOverlay(
+                    localLatitude: widget.localLatitude,
+                    localLongitude: widget.localLongitude,
+                    remoteLatitude: widget.latitude,
+                    remoteLongitude: widget.longitude,
+                    localAltitude: widget.localAltitude,
+                    remoteAltitude: widget.trackerAltitude,
+                  ),
+                  if (hasRemote) ...[
+                    const SizedBox(height: 8),
+                    InfoOverlay(
+                      label: 'V/S:',
+                      value: vsValue,
+                    ),
+                    const SizedBox(height: 8),
+                    InfoOverlay(
+                      label: 'RSSI:',
+                      value: rssiValue,
+                    ),
+                    const SizedBox(height: 8),
+                    // Altitude delta overlay
+                    InfoOverlay(
+                      label: 'Alt:',
+                      value: () {
+                        if (widget.trackerAltitude != null &&
+                            widget.localAltitude != null) {
+                          final diff =
+                              widget.trackerAltitude! - widget.localAltitude!;
+                          final sign = diff > 0 ? '+' : (diff < 0 ? '−' : '');
+                          return '$sign${diff.abs().toStringAsFixed(1)} m';
+                        } else {
+                          return '—';
+                        }
+                      }(),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+        ],
+      ),
     );
+  }
+
+  /// The map itself. [tileProvider] is always the final provider — the
+  /// TileLayer is never created with a placeholder provider and then
+  /// swapped (see the comment at the mapChild construction above).
+  Widget _buildMap(
+    TileProvider tileProvider, {
+    required LatLng mapCenter,
+    required List<Marker> markers,
+  }) {
+    return FlutterMap(
+      mapController: _mapController,
+      options: MapOptions(
+        initialCenter: mapCenter,
+        initialZoom: 16,
+        minZoom: 1,
+        maxZoom: 19,
+        interactionOptions: const InteractionOptions(
+          flags: InteractiveFlag.all & ~InteractiveFlag.rotate,
+          enableMultiFingerGestureRace: false,
+        ),
+        onPositionChanged: (MapPosition position, bool hasGesture) {},
+      ),
+      children: [
+        TileLayer(
+          urlTemplate: _selectedLayer.urlTemplate,
+          userAgentPackageName: 'com.example.gps_tracker',
+          maxNativeZoom: 18,
+          subdomains: const ['a', 'b', 'c'],
+          tileProvider: tileProvider,
+          // Failed tiles stay invisible (no errorImage) and are never
+          // reloaded by flutter_map itself — only a camera movement
+          // triggers fresh loads. Retry transient failures a few times so
+          // the map self-heals after e.g. a temporary network outage.
+          errorTileCallback: _onTileLoadError,
+        ),
+        MarkerLayer(markers: markers),
+      ],
+    );
+  }
+
+  static const _maxTileLoadAttempts = 3;
+
+  void _onTileLoadError(TileImage tile, Object error, StackTrace? stackTrace) {
+    final attempts = (_tileLoadAttempts[tile] ?? 0) + 1;
+    _tileLoadAttempts[tile] = attempts;
+    if (attempts >= _maxTileLoadAttempts) return;
+
+    Timer(const Duration(seconds: 3), () {
+      // Skip if the tile has been unloaded/pruned in the meantime.
+      if (tile.cancelLoading.isCompleted) return;
+      // Errored image completers stay in Flutter's image cache (the tile's
+      // listener is still attached), so re-resolving would hand back the
+      // same failed completer. Evict first so load() starts a fresh fetch.
+      PaintingBinding.instance.imageCache.evict(tile.imageProvider);
+      tile.load();
+    });
   }
 }

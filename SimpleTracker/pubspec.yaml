@@ -21,8 +21,6 @@ dependencies:
   flutter_map: ^6.0.0
   latlong2: ^0.9.0
   flutter_map_cache: ^2.0.0
-  # Referenced directly: the tile provider's dio gets a logging interceptor.
-  dio: ^5.11.1
   http_cache_file_store: ^2.0.0
   path: ^1.9.1
 dependency_overrides:

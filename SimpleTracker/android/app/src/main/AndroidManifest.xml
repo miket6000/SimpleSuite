@@ -1,4 +1,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Map tile downloads (flutter_map + dio) need network sockets. The
+         Flutter template only grants INTERNET in the debug/profile
+         manifests, which left release builds unable to resolve any DNS —
+         cached tiles rendered, new ones never downloaded (found on the
+         A34: every tile request failed with "Failed host lookup"). -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <!-- advertise USB host support but don't require it -->
     <uses-feature android:name="android.hardware.usb.host" android:required="false" />
     <uses-feature android:name="android.hardware.usb.accessory" android:required="false" />
