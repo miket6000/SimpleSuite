@@ -1,6 +1,6 @@
 # Flutter V2 Port Plan — SimpleTracker (Dart) ← SimpleTrackerJava (reference)
 
-Status: **COMPLETE** — P0–P4 gate-approved; **G5 closed with a PASSING hardware bench** (2026-12-15): full V2 session end-to-end on units d0f85e68 (GS) + ecceb7e8 (remote), all protocol legs green; GPS-fix observations were environmental (units re-acquiring after power cycle).
+Status: **Android ergonomics round 2 complete (commit 210735c)** — P0–P4 gate-approved; G5 closed with a PASSING hardware bench (2026-12-15); phone-port fixes: render (overflow/status-bar/narrow layout), UX (auto-connect, tile shrink-to-fit, immersive fullscreen natively in MainActivity), ergonomics (status bar → 7 optional tiles, title bar removed, bottom tabs, gesture-arena fix, native-scale grid); live OTG USB confirmed working by the user (2026-12-16). **PAUSED: on-device verification of tile-drag ergonomics pending** (phone off Wi-Fi — wireless debugging unusable over LTE; resume: install the 18 MB app-arm64-v8a-release.apk over the VPN or USB, then user-verifies tile dragging).
 Source of truth for behaviour: `SimpleTrackerJava/` (gate-approved V2 app, tag
 `protocol-v2-app`, plus `c15bbe9` overview customisation) and the live V2 spec
 `/home/mike/Projects/SimpleTracker/docs/COMMUNICATION_SPEC_V2.md`.
