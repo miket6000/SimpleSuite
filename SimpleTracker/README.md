@@ -21,7 +21,14 @@ flutter pub get
 flutter run -d linux          # desktop (windows/macos targets kept)
 flutter build linux
 flutter build apk             # Android (usb_serial path)
+flutter build apk --release --split-per-abi   # phone install (arm64 ≈ 18 MB)
 ```
+
+**Port status (2026-12-16): functionally complete and user-verified on
+device** — protocol stack, services, UI parity, bench-passed hardware
+sessions, live OTG USB from a phone, and on-device fixes for the map
+overlay crash, connect-path logging stall and tile-text overflow
+(`PORT_PLAN.md` has the full phase/gate record).
 
 ### Android setup (once per machine)
 
@@ -46,10 +53,13 @@ uses `usb_serial` on Android) — desktop builds are unchanged.
 
 - **Overview**: connection section (port dropdown, connect/disconnect),
   discovery scan (Start/Stop, live device list with PAIRED/NEW badges,
-  CH/RSSI meta, Track buttons) and a **customizable 12-tile telemetry
-  grid** — drag to move, drag the corner grip to resize, remove via × or
-  select + X/Delete, add/remove tiles, 1–8 columns; the layout persists in
-  `overview-layout.properties` under the app-support directory.
+  CH/RSSI meta, Track buttons) and a **customizable telemetry tile
+  grid** — 12 Java-parity default tiles plus 7 optional tiles recovering
+  the removed status bar's info (Connection, GS UID, Remote UID, Local
+  Fix, Local Lat/Lon/Alt). Drag to move (hold ~0.2 s on touch), drag the
+  corner grip to resize, remove via × or select + X/Delete, add/remove
+  tiles, 1–8 columns; the layout persists in `overview-layout.properties`
+  under the app-support directory.
 - **Map**: live tracker + ground-station markers over OSM / ArcGIS
   satellite / terrain layers with a 30-day offline tile cache,
   distance/bearing overlays, Remote/Local center buttons,
@@ -61,8 +71,9 @@ uses `usb_serial` on Android) — desktop builds are unchanged.
   factory reset correctly disabled in v2.
 - **Serial Connection**: terminal log of all frames/events (SERIAL/DBG
   lines), display-only Clear, log files under the documents directory.
-- Status bar: state machine dot + GS Port, GS UID, Remote, RSSI, Packet
-  Age, plus Tracker-GPS/Online/Local-GPS/GS-Connected indicators.
+- Navigation is a bottom TabBar (Overview | Map | Settings | Serial) —
+  the old status bar and title bar were removed to free screen estate in
+  the field; Android runs sticky-immersive fullscreen.
 
 ## Protocol behaviour (v2)
 
