@@ -20,7 +20,8 @@ import '../services/settings_service.dart';
 /// owns the [TrackerState], delegates all serial work to the V2
 /// [GroundStationService], and renders device events:
 ///
-/// DISCOVER → merge EVT_DISCOVERED → EVT_DISCOVERY_DONE ends the window;
+/// DISCOVER → merge EVT_DISCOVERED → EVT_DISCOVERY_DONE re-arms the
+/// window (continuous scan until stopScan/selection clears the flag);
 /// SUBSCRIBE AUTO_PAIR → PAIRING until EVT_PAIR_STATUS; steady
 /// EVT_TELEMETRY; EVT_OFFLINE → stale row; EVT_OVERFLOW → log + resync cue.
 ///
@@ -145,10 +146,15 @@ class TrackerProvider extends ChangeNotifier {
           _log.info('Discovered ${render.uid} (RSSI ${render.rssi})'));
     } else if (render is DiscoveryDoneEvent) {
       if (_discoverActive) {
-        _discoverActive = false;
-        if (_state == TrackerState.scanning) {
-          _transition(TrackerState.idle);
-        }
+        // Continuous scan: the DISCOVER window is finite on the device,
+        // so a user-initiated scan re-arms it on every EVT_DISCOVERY_DONE
+        // and keeps merging rows until the user stops the scan or selects
+        // a tracker (both clear _discoverActive).
+        unawaited(_log.info(
+            'Discovery window closed: ${render.count} device(s) — '
+            'rescanning'));
+        unawaited(_continueScan());
+      } else {
         unawaited(_log.info('Discovery done: ${render.count} device(s)'));
       }
     } else if (render is PairStatusEvent) {
@@ -400,6 +406,40 @@ class TrackerProvider extends ChangeNotifier {
     }
   }
 
+  /// Re-arms the discovery window for a continuous scan (the window is
+  /// finite on the device, ~6 s). Accumulated rows are kept — each window
+  /// merges into the same map. Ends when [_discoverActive] is cleared by
+  /// [stopScan]/tracker selection/disconnect, or when the device rejects.
+  Future<void> _continueScan() async {
+    if (!_discoverActive || !isConnected || _disposed) {
+      return;
+    }
+    // Yield to the event loop between windows: when the transport answers
+    // synchronously (tests), DONE → re-arm → DONE must not become an
+    // unbroken microtask chain that starves timers.
+    await Future<void>.delayed(Duration.zero);
+    if (!_discoverActive || !isConnected || _disposed) {
+      return;
+    }
+    await _log.serial('> DISCOVER window=6000 (rescan)');
+    if (!await _gs.discover()) {
+      await _log.error('DISCOVER re-arm rejected');
+      _discoverActive = false;
+      if (_state == TrackerState.scanning) {
+        _transition(TrackerState.idle);
+      }
+      return;
+    }
+    // The scan was stopped (or a tracker selected) while the window was
+    // being re-armed: cancel the just-started window so it cannot
+    // outlive the scan and keep the radio busy.
+    if (!_discoverActive && isConnected) {
+      if (await _gs.discoverCancel()) {
+        await _log.serial('> DISCOVER_CANCEL');
+      }
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // Subscribe / pair
   // ---------------------------------------------------------------------------
@@ -418,6 +458,15 @@ class TrackerProvider extends ChangeNotifier {
     notifyListeners();
 
     if (uid != null && isConnected) {
+      if (_discoverActive) {
+        // Selecting a tracker ends the scan: cancel the device-side
+        // window first so the continuous rescan cannot fire a fresh
+        // DISCOVER behind the pairing exchange on the same radio.
+        _discoverActive = false;
+        if (await _gs.discoverCancel()) {
+          await _log.serial('> DISCOVER_CANCEL');
+        }
+      }
       _stopVoltageTimer();
       _transition(TrackerState.pairing);
       // SUBSCRIBE AUTO_PAIR: the firmware pairs (air round trip

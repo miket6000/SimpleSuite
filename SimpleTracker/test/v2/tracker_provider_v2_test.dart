@@ -49,6 +49,11 @@ List<int> evtDiscovered(String uidHex) {
 List<int> evtDiscoveryDone(int count) =>
     [V2Protocol.evtDiscoveryDone, count];
 
+/// How many DISCOVER commands the fake has received (re-arm counting).
+int discoverCount(FakeV2Device fake) => fake.sentFrames
+    .where((f) => (f[8] & 0xFF) == V2Protocol.opDiscover)
+    .length;
+
 List<int> evtPairStatus(String uidHex, int status) {
   // spec 6.1: [ev][uid u32][status u8][rssi i8] = 7 bytes
   final out = <int>[V2Protocol.evtPairStatus, ..._uidBytes(uidHex)];
@@ -113,23 +118,36 @@ void main() {
     provider.dispose();
   });
 
-  test('discover streams events and closes the window', () async {
+  test('discovery done re-arms the window until stopped (continuous scan)',
+      () async {
     final fake = makeFake();
     final provider = await connectProvider(fake);
     // DISCOVER cmd → RSP_OK then EVT_DISCOVERED + EVT_DISCOVERY_DONE
     fake.onCommand(V2Protocol.opDiscover, const [],
         [evtDiscovered(uidB), evtDiscoveryDone(1)]);
     await provider.startScan();
-    final deadline = DateTime.now().add(const Duration(seconds: 5));
-    while (!(provider.state == TrackerState.idle &&
-        provider.discoveredDevices.containsKey(uidB))) {
-      fake.pump();
-      await Future<void>.delayed(const Duration(milliseconds: 5));
-      if (DateTime.now().isAfter(deadline)) {
-        fail('discovery window did not close');
-      }
-    }
-    expect(provider.discoveredDevices, hasLength(1));
+    // Devices are found and kept, but the scan does NOT close: the
+    // provider re-arms the window on every EVT_DISCOVERY_DONE.
+    await pumpUntil(
+        fake, () async => provider.discoveredDevices.containsKey(uidB));
+    expect(provider.state, TrackerState.scanning);
+    final afterFirstWindow = discoverCount(fake);
+    await pumpUntil(
+        fake, () async => discoverCount(fake) > afterFirstWindow);
+    expect(provider.state, TrackerState.scanning);
+    // Stop ends the scan and cancels the device-side window.
+    await provider.stopScan();
+    expect(provider.state, TrackerState.idle);
+    expect(
+        fake.sentFrames
+            .any((f) => (f[8] & 0xFF) == V2Protocol.opDiscoverCancel),
+        isTrue);
+    // No further re-arms after the stop (a pending re-arm must cancel
+    // itself, not leave a window running behind an idle UI).
+    final afterStop = discoverCount(fake);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    fake.pump();
+    expect(discoverCount(fake), afterStop);
     provider.dispose();
   });
 
@@ -147,6 +165,13 @@ void main() {
     fake.onCommand(V2Protocol.opSubscribe, const [],
         [evtPairStatus(uidB, 0)]);
     await provider.selectRemoteUID(uidB);
+    // Selecting a tracker stops the continuous scan: the device-side
+    // window is cancelled before SUBSCRIBE.
+    expect(
+        fake.sentFrames
+            .any((f) => (f[8] & 0xFF) == V2Protocol.opDiscoverCancel),
+        isTrue);
+    final afterSelect = discoverCount(fake);
     final deadline = DateTime.now().add(const Duration(seconds: 6));
     while (provider.state != TrackerState.tracking) {
       fake.pump();
@@ -156,6 +181,10 @@ void main() {
       }
     }
     expect(provider.selectedRemoteUID, uidB);
+    // The scan stays stopped during pairing (no further re-arms).
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    fake.pump();
+    expect(discoverCount(fake), afterSelect);
     provider.dispose();
   });
 
