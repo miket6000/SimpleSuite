@@ -54,10 +54,11 @@ class BearingOverlay extends StatelessWidget {
     final compassText = compass ?? '—';
 
     final colorScheme = Theme.of(context).colorScheme;
-    return Positioned(
-      top: 8,
-      left: 8,
-      child: Container(
+    // NOT a Positioned: LiveMapWidget already wraps this overlay in a
+    // Positioned column — a nested Positioned under that Column (a Flex)
+    // throws `FlexParentData is not a subtype of StackParentData` the
+    // moment both fixes exist (on-device finding).
+    return Container(
         padding: const EdgeInsets.all(8),
         decoration: BoxDecoration(
           color: colorScheme.surface.withValues(alpha:0.8),
@@ -102,7 +103,6 @@ class BearingOverlay extends StatelessWidget {
             ),
           ],
         ),
-      ),
     );
   }
 }

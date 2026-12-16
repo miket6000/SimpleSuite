@@ -1,4 +1,5 @@
 // services/logging_service.dart
+import 'dart:async' show unawaited;
 import 'dart:collection';
 import 'dart:io';
 import 'package:path_provider/path_provider.dart';
@@ -121,8 +122,11 @@ class LoggingService {
     onNewEntry?.call();
 
     // Serialise file writes through a future chain so concurrent calls
-    // cannot interleave their output on the same line.
-    _writeChain = _writeChain.then((_) async {
+    // cannot interleave their output on the same line. Fire-and-forget
+    // (Java parity: writes run on a background executor and callers never
+    // block on disk) — awaiting the chain here stalled the connect path
+    // on slow phone storage (on-device finding).
+    unawaited(_writeChain = _writeChain.then((_) async {
       try {
         if (_logFile == null) await init();
         final sink = _logFile!.openWrite(mode: FileMode.append);
@@ -132,9 +136,7 @@ class LoggingService {
       } catch (e) {
         debugPrint('Logging error: $e');
       }
-    });
-
-    return _writeChain;
+    }));
   }
 
   Future<void> clearLog() async {

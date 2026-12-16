@@ -199,16 +199,19 @@ class _LiveMapWidgetState extends State<LiveMapWidget> {
                 ),
               ),
               MapLayerSelector(
+                key: const ValueKey('map-layer-selector'),
                 selectedLayer: _selectedLayer,
                 onSelected: (layer) => setState(() => _selectedLayer = layer),
               ),
               MapCenterButtons(
+                key: const ValueKey('map-center-buttons'),
                 remotePosition: remotePosition,
                 localPosition: localPosition,
                 mapController: _mapController,
               ),
               if (hasRemote && hasLocal)
                 Positioned(
+                  key: const ValueKey('bearing-overlay'),
                   top: 8,
                   left: 8,
                   child: Column(

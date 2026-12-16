@@ -619,7 +619,12 @@ class _TileCard extends StatelessWidget {
               : sqrt(area))
           .clamp(scaleFloor(), _maxScale)
           .toDouble();
-      final metaScale = (scale - 1) * 0.4 + 1;
+      // Meta fonts grow at 0.4x the rate when upscaling (Java parity) but
+      // must shrink proportionally when downscaling — a fixed-rate meta
+      // line overflows small tiles (on-device finding).
+      final metaScale = scale < 1.0
+          ? scale
+          : (scale - 1) * 0.4 + 1;
       final isBad = !(good ?? true);
 
       return Material(

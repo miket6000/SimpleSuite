@@ -69,14 +69,16 @@ class TrackerProvider extends ChangeNotifier {
     _gs.setOnDisconnected(_handleDisconnection);
     _gs.setEventListener(_handleEvent);
     _log.onNewEntry = notifyListeners;
-    // Java start(): log init failure must not take the provider down
+    // Java start(): log init failure must not take the provider down.
+    // The completion is asynchronous and may land after dispose() — guard
+    // the notification (on-device/harness finding: cross-test zone leaks).
     unawaited(() async {
       try {
         await _log.init();
       } catch (e) {
         debugPrint('Log init failed: $e');
       }
-      notifyListeners();
+      if (!_disposed) notifyListeners();
     }());
 
     _startPortScanner();

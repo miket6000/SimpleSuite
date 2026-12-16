@@ -20,17 +20,24 @@ void main() {
   runApp(
     ChangeNotifierProvider(
       create: (_) => TrackerProvider(),
-      child: SimpleTrackerApp(),
+      child: const SimpleTrackerApp(),
     ),
   );
 }
 
 class SimpleTrackerApp extends StatelessWidget {
-  const SimpleTrackerApp({super.key});
+  /// Test seam: inject a provider with a scripted transport; null builds
+  /// the real one (real serial transports on the host device).
+  final TrackerProvider? provider;
+
+  const SimpleTrackerApp({super.key, this.provider});
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
+    // Only inject the provider when a test supplied one. When null, main()
+    // already created the single real provider above — creating another
+    // here would start a second port scanner / GroundStation.
+    final app = MaterialApp(
       title: 'SimpleTracker',
       theme: ThemeData.dark(),
       debugShowCheckedModeBanner: false,
@@ -38,6 +45,11 @@ class SimpleTrackerApp extends StatelessWidget {
         length: 4, // Overview | Map | Settings | Serial (channel scan removed for V2, D1)
         child: MyHomePage(),
       ),
+    );
+    if (provider == null) return app;
+    return ChangeNotifierProvider<TrackerProvider>.value(
+      value: provider!,
+      child: app,
     );
   }
 }
