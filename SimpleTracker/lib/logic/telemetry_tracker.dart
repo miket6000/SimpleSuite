@@ -15,6 +15,8 @@ class TelemetryTracker {
   TelemetryModel? _latest;
   bool _lastPacketHadFix = false;
   DateTime? _lastRemotePacket;
+  DateTime? _prevFixReceipt;    // CR-3: receipt of the PREVIOUS fix (dt)
+  DateTime? _fixReceipt;        // CR-3: receipt of the CURRENT fix
   bool _remoteOnline = false;
 
   TelemetryModel? get telemetry => _latest;
@@ -33,6 +35,11 @@ class TelemetryTracker {
     if (hasFix) {
       _lastRemoteFix = _remoteFix;
       _remoteFix = fix;
+      // CR-3: time_s no longer travels on air (the compact frame rebuilds
+      // it as 0), so dt for the vertical-velocity comes from RECEIPT
+      // times (~1 Hz cadence; GPS-time dt was only exact at 2 s cadence).
+      _prevFixReceipt = _fixReceipt;
+      _fixReceipt = DateTime.now();
     }
     _lastRemotePacket = DateTime.now();
     _remoteOnline = true;
@@ -57,6 +64,8 @@ class TelemetryTracker {
     _lastRemoteFix = null;
     _remoteId = null;
     _remoteOnline = false;
+    _prevFixReceipt = null;
+    _fixReceipt = null;
     _updateTelemetry();
   }
 
@@ -75,11 +84,12 @@ class TelemetryTracker {
     double? elevation;
 
     if (_remoteFix != null && _lastRemoteFix != null) {
+      // CR-3: receipt-time dt (time_s no longer travels on air)
       var dtMs = 0;
-      if (_remoteFix!.timestamp != null) {
-        final base =
-            _lastRemoteFix!.timestamp ?? DateTime.fromMillisecondsSinceEpoch(0);
-        dtMs = _remoteFix!.timestamp!.difference(base).inMilliseconds;
+      final now = _fixReceipt;
+      final prev = _prevFixReceipt;
+      if (now != null && prev != null) {
+        dtMs = now.difference(prev).inMilliseconds;
       }
       final dt = dtMs / 1000.0;
       final dz = (_remoteFix!.altitude ?? 0) - (_lastRemoteFix!.altitude ?? 0);

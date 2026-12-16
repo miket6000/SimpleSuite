@@ -186,27 +186,20 @@ void main() {
           'acquires GPS)');
     }
 
-    // 7. voltage round trip (30 s timer + on-demand request). The
-    // tracker's immediate over-air replies are known-lossy (documented
-    // ~20-40% in some runs), so retry — one silent attempt is normal.
+    // 7. voltage: CR-3 rides it in every TELEMETRY_COMPACT (~1 Hz) — no
+    // request, no retry loop; the firmware emits EVT_VOLTAGE with each
+    // fix, so the log line just arrives.
+    final voltageDeadline = DateTime.now().add(const Duration(seconds: 5));
     var voltageLogged = false;
-    for (var attempt = 1; attempt <= 6 && !voltageLogged; attempt++) {
-      await provider.requestVoltage(remoteUid);
-      final deadline = DateTime.now().add(const Duration(seconds: 5));
-      while (DateTime.now().isBefore(deadline)) {
-        if (provider.logs.any((l) => l.contains('Battery $remoteUid:'))) {
-          voltageLogged = true;
-          break;
-        }
-        await Future<void>.delayed(const Duration(milliseconds: 200));
+    while (DateTime.now().isBefore(voltageDeadline)) {
+      if (provider.logs.any((l) => l.contains('Battery $remoteUid:'))) {
+        voltageLogged = true;
+        break;
       }
-      if (!voltageLogged) {
-        bench('voltage attempt $attempt: no reply yet (immediate-reply '
-            'lossiness) — retrying');
-      }
+      await Future<void>.delayed(const Duration(milliseconds: 200));
     }
     expect(voltageLogged, isTrue,
-        reason: 'EVT_VOLTAGE must land within 6 attempts');
+        reason: 'EVT_VOLTAGE must land within 5 s of telemetry');
     bench('voltage: '
         '${provider.logs.lastWhere((l) => l.contains('Battery'))}');
 

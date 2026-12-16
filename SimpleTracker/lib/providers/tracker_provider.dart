@@ -32,7 +32,6 @@ import '../services/settings_service.dart';
 class TrackerProvider extends ChangeNotifier {
   static const _portScanInterval = Duration(milliseconds: 2000);
   static const _uiRefreshInterval = Duration(milliseconds: 1000);
-  static const _voltageInterval = Duration(milliseconds: 30000);
   // Pair status is device-driven (spec §5.4: EVT_PAIR_STATUS ≤ 8 s
   // pre-v2.1; ≤ 24 × 2500 ms + 8 s = 68 s under CAP_CHANNEL_AUDIT where
   // the pre-pair sweep runs first). The provider no longer trusts the
@@ -61,7 +60,6 @@ class TrackerProvider extends ChangeNotifier {
 
   Timer? _portScanTimer;
   Timer? _uiRefreshTimer;
-  Timer? _voltageTimer;
   Timer? _pairWatchdog;
   bool _connectInProgress = false;
   bool _discoverActive = false;
@@ -217,7 +215,6 @@ class TrackerProvider extends ChangeNotifier {
         if (_state == TrackerState.pairing) {
           // first telemetry confirms the pair even without EVT_PAIR_STATUS
           _transition(TrackerState.tracking);
-          _startVoltageTimer();
         }
       }
     } else if (render is LocalFixEvent) {
@@ -344,7 +341,6 @@ class TrackerProvider extends ChangeNotifier {
         _reservedChannels[_nextChannelIndex % 24] = uid;
         _nextChannelIndex++;
         _transition(TrackerState.tracking);
-        _startVoltageTimer();
       case PairStatus.timeout:
         unawaited(_log.warning('Pair timed out for $uid'));
         if (_state == TrackerState.pairing) {
@@ -429,7 +425,6 @@ class TrackerProvider extends ChangeNotifier {
 
   Future<void> disconnect() async {
     _connectInProgress = false;
-    _stopVoltageTimer();
     _tracker.resetRemoteTracking();
     await _gs.disconnect();
     _transition(TrackerState.disconnected);
@@ -495,7 +490,6 @@ class TrackerProvider extends ChangeNotifier {
 
   void _handleDisconnection() {
     _connectInProgress = false;
-    _stopVoltageTimer();
     _discoverActive = false;
     _tracker.resetRemoteTracking();
     _transition(TrackerState.disconnected);
@@ -626,7 +620,6 @@ class TrackerProvider extends ChangeNotifier {
           await _log.serial('> DISCOVER_CANCEL');
         }
       }
-      _stopVoltageTimer();
       if (device != null && device.pairedElsewhere) {
         // v2.1 listen-only (CR-2): the tracker is paired to ANOTHER
         // ground station — a passive subscription cannot interfere with
@@ -653,7 +646,6 @@ class TrackerProvider extends ChangeNotifier {
       }
     } else if (uid == null && isConnected) {
       await _detachListenOnly();
-      _stopVoltageTimer();
       _tracker.resetRemoteTracking();
       _transition(TrackerState.idle);
     }
@@ -743,32 +735,9 @@ class TrackerProvider extends ChangeNotifier {
     return m == null ? null : int.parse(m.group(1)!);
   }
 
-  // ---------------------------------------------------------------------------
-  // Voltage
-  // ---------------------------------------------------------------------------
-
-  void _startVoltageTimer() {
-    _stopVoltageTimer();
-    _voltageTimer = Timer.periodic(_voltageInterval, (_) async {
-      final uid = _selectedRemoteUID;
-      if (uid != null && isConnected) {
-        await _gs.voltageReq(uid);
-      }
-    });
-  }
-
-  void _stopVoltageTimer() {
-    _voltageTimer?.cancel();
-    _voltageTimer = null;
-  }
-
-  Future<void> requestVoltage(String uid) async {
-    // CR-2: VOLTAGE_REQ is unsolicited air traffic — suppressed for a
-    // listen-only subscription (strict no-interference with the owning GS)
-    if (isConnected && _listenOnlyUid == null) {
-      await _gs.voltageReq(uid);
-    }
-  }
+  // (The voltage-request path was REMOVED in CR-3: battery voltage rides
+  // every TELEMETRY_COMPACT frame on air and arrives as EVT_VOLTAGE —
+  // ~1 Hz instead of the old 30 s poll; no request traffic exists.)
 
   // ---------------------------------------------------------------------------
   // Settings / misc
@@ -802,7 +771,6 @@ class TrackerProvider extends ChangeNotifier {
     _log.onNewEntry = null;
     _portScanTimer?.cancel();
     _uiRefreshTimer?.cancel();
-    _stopVoltageTimer();
     _cancelPairWatchdog();
     _gs.dispose();
     super.dispose();

@@ -500,15 +500,13 @@ test('listen-only suppresses VOLTAGE_REQ (strict no-interference)',
   await provider.selectRemoteUID(uidForeign);
   await pumpUntil(
       fake, () async => provider.state == TrackerState.listening);
-  final voltageBefore = fake.sentFrames
-      .where((f) => (f[8] & 0xFF) == V2Protocol.opVoltageReq)
-      .length;
-  await provider.requestVoltage(uidForeign);
+  // CR-3: the voltage-REQUEST path is gone (battery rides every
+  // TELEMETRY_COMPACT) — no VOLTAGE_REQ opcode may ever be sent, for a
+  // listen-only device or any other.
   expect(
       fake.sentFrames
-          .where((f) => (f[8] & 0xFF) == V2Protocol.opVoltageReq)
-          .length,
-      voltageBefore);
+          .where((f) => (f[8] & 0xFF) == V2Protocol.opVoltageReq),
+      isEmpty);
   provider.dispose();
 });
 
