@@ -87,7 +87,7 @@ class TrackerProvider extends ChangeNotifier {
   // §9.1 preset params for a listen-only tune (the same grid the
   // firmware's audit sweeps and pairs on).
   static const int _listenOnlyPresetSf = 10;
-  static const int _listenOnlyPresetBw = 3; // 62.5 kHz (§9 enum)
+  static const int _listenOnlyPresetBw = 4; // 125 kHz (§9 enum, CR-2.1)
 
   Duration get pairBudget => Duration(milliseconds: capsHas(
           V2Protocol.capChannelAudit)

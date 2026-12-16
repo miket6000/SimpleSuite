@@ -213,7 +213,7 @@ class V2SettingsService {
           i,
           name,
           LoraConfig(
-              frequencyHz: freq, spreadingFactor: 10, bandwidth: 3),
+              frequencyHz: freq, spreadingFactor: 10, bandwidth: 4),
           1));
     }
     return List.unmodifiable(presets);

@@ -81,7 +81,7 @@ void main() {
 
   test('radioConfig payload layout (spec §4.3, CR-2 listen-only)', () async {
     final fake = await connectedFake();
-    expect(await gsRadioConfig(fake, 434600000, 10, 3, 1, 22), isTrue);
+    expect(await gsRadioConfig(fake, 434600000, 10, 4, 1, 22), isTrue);
     final cfg = fake.sentFrames
         .lastWhere((f) => (f[8] & 0xFF) == V2Protocol.opRadioConfig);
     final plen = cfg[6] | (cfg[7] << 8);
@@ -91,10 +91,10 @@ void main() {
     // 434600000 (CH7) LE = 0x19E77840 + sf10 + bw3(62.5 kHz) + cr1 + pwr22
     // — the §9.1 preset params the listen-only tune carries
     expect(cfg.sublist(9, 9 + plen - 1),
-        [0x40, 0x78, 0xE7, 0x19, 10, 3, 1, 22]);
+        [0x40, 0x78, 0xE7, 0x19, 10, 4, 1, 22]);   // bw 4 = 125 kHz (CR-2.1)
     // signed tx power on the wire: −9 dBm → 0xF7 (frame byte 16:
     // 8 header + opcode + 4 freq + sf + bw + cr)
-    expect(await gsRadioConfig(fake, 434600000, 10, 3, 1, -9), isTrue);
+    expect(await gsRadioConfig(fake, 434600000, 10, 4, 1, -9), isTrue);
     final neg = fake.sentFrames
         .lastWhere((f) => (f[8] & 0xFF) == V2Protocol.opRadioConfig);
     expect(neg[16], 0xF7);

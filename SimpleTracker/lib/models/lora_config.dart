@@ -1,6 +1,6 @@
 /// Immutable LoRa radio configuration used for pairing and channel switching.
-/// V2 (Java reference parity): gained codingRate + txPower; the discovery
-/// default moved to BW62.5 (enum 3).
+/// V2 (Java reference parity): gained codingRate + txPower; the v2.1 grid
+/// (CR-2.1) and the discovery default both run BW125 (enum 4).
 class LoraConfig {
   final int frequencyHz;
   final int spreadingFactor;

@@ -455,7 +455,7 @@ test('listen-only: radio config to the preset channel + subscribe flags=0',
       .length;
 
   // now listen to the foreign tracker: RADIO_CONFIG to CH7's preset
-  // (434.000 + 7×200 kHz, SF10/BW62.5), then SUBSCRIBE flags=0 — no pair.
+  // (434.000 + 7×200 kHz, SF10/BW125, CR-2.1), then SUBSCRIBE flags=0 — no pair.
   // The C subscribe has no script: the fake answers a plain RSP_OK.
   await provider.selectRemoteUID(uidForeign);
   await pumpUntil(
@@ -469,7 +469,7 @@ test('listen-only: radio config to the preset channel + subscribe flags=0',
       434000000 + 7 * 200000; // §9.1: CH7 = 435.4 MHz
   final freqLe = [freq & 0xFF, (freq >> 8) & 0xFF, (freq >> 16) & 0xFF,
       (freq >> 24) & 0xFF];
-  expect(cfg, [...freqLe, 10, 3, 1, 22]); // settings cr/power carried
+  expect(cfg, [...freqLe, 10, 4, 1, 22]); // settings cr/power carried; bw 4 (CR-2.1)
   final subs = fake.sentFrames
       .where((f) => (f[8] & 0xFF) == V2Protocol.opSubscribe)
       .toList();
