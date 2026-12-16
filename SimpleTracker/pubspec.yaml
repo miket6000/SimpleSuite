@@ -21,6 +21,8 @@ dependencies:
   flutter_map: ^6.0.0
   latlong2: ^0.9.0
   flutter_map_cache: ^2.0.0
+  # Referenced directly: the tile provider's dio gets a logging interceptor.
+  dio: ^5.11.1
   http_cache_file_store: ^2.0.0
   path: ^1.9.1
 dependency_overrides:
@@ -35,6 +37,19 @@ dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^5.0.0
+  flutter_launcher_icons: ^0.14.4
 
 flutter:
   uses-material-design: true
+  assets:
+    # Bundled so the Linux runner can set the GTK window icon from
+    # flutter_assets (see linux/runner/my_application.cc).
+    - assets/brand/app_icon.png
+
+# Icon generation: dart run flutter_launcher_icons
+flutter_launcher_icons:
+  image_path: assets/brand/app_icon.png
+  android: true
+  ios: false
+  adaptive_icon_background: "#0E1B2C"
+  adaptive_icon_foreground: assets/brand/app_icon_foreground.png
