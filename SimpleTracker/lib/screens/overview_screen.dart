@@ -28,6 +28,7 @@ class _OverviewScreenState extends State<OverviewScreen> {
   bool _layoutLoaded = false;
   bool _editing = false;
   final ScrollController _narrowScroll = ScrollController();
+  final GlobalKey _scrollKey = GlobalKey();
   final GlobalKey _gridSectionKey = GlobalKey();
   int _columns = 3;
 
@@ -82,12 +83,37 @@ class _OverviewScreenState extends State<OverviewScreen> {
     final sidebar = _buildSidebar(context, provider);
 
     // The grid + QR at their natural sizes (used directly in the narrow
-    // layout and inside the scrollable area on desktop).
+    // layout and inside the scrollable area on desktop). In edit mode the
+    // toolbar replaces the Customise entry button (which lives BELOW the
+    // grid — field ergonomics).
     final gridSection = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _buildHeader(provider),
+        if (_editing) _buildEditToolbar(provider),
         _buildScaledGrid(snapshot),
+        if (!_editing)
+          Padding(
+            padding: const EdgeInsets.all(8),
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: OutlinedButton(
+                onPressed: () {
+                  setState(() => _editing = true);
+                  overviewEditing.value = true; // freeze tab swiping
+                  // the page can still scroll normally in edit mode, but
+                  // bring the grid fully into view anyway
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    final ctx = _gridSectionKey.currentContext;
+                    if (ctx != null) {
+                      Scrollable.ensureVisible(ctx,
+                          duration: const Duration(milliseconds: 300));
+                    }
+                  });
+                },
+                child: const Text('Customise'),
+              ),
+            ),
+          ),
         // QR lives on the map screen in the Java reference; keep the
         // overview QR too (Flutter-native extra) fed by the remote fix.
         Padding(
@@ -107,13 +133,15 @@ class _OverviewScreenState extends State<OverviewScreen> {
         // Expanded under an unbounded-height Column is a flex error that
         // breaks the whole center section on phones (on-device finding).
         //
-        // In edit mode page scrolling is disabled: its vertical drag
-        // recognizer competes with the tile drags in the gesture arena
-        // and consumes them (on-device finding). Entering edit mode
-        // scrolls the grid into view instead.
+        // Scrolling stays ENABLED in edit mode: touches on empty space
+        // scroll the page, touches on tiles start tile drags (the tile's
+        // recognizer wins the gesture arena now that the grid lays out
+        // natively at scale). Off-screen tiles are reached by dragging a
+        // tile to a screen edge — TileGridView auto-scrolls the page
+        // under the finger while a drag is in progress.
         return SingleChildScrollView(
+          key: _scrollKey,
           controller: _narrowScroll,
-          physics: _editing ? const NeverScrollableScrollPhysics() : null,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -163,6 +191,8 @@ class _OverviewScreenState extends State<OverviewScreen> {
         editable: _editing,
         snapshot: snapshot,
         scale: scale,
+        autoScrollController: _narrowScroll,
+        autoScrollBoundsKey: _scrollKey,
         onLayoutChanged: _layoutChanged,
       );
     });
@@ -170,31 +200,9 @@ class _OverviewScreenState extends State<OverviewScreen> {
 
   // ------------------------------------------------------------- header
 
-  Widget _buildHeader(TrackerProvider provider) {
-    if (!_editing) {
-      return Padding(
-        padding: const EdgeInsets.all(8),
-        child: Align(
-          alignment: Alignment.centerRight,
-          child: OutlinedButton(
-            onPressed: () {
-              setState(() => _editing = true);
-              overviewEditing.value = true; // freeze page scroll + tab swipe
-              // the page can no longer scroll by hand mid-edit: bring the
-              // grid into view
-              WidgetsBinding.instance.addPostFrameCallback((_) {
-                final ctx = _gridSectionKey.currentContext;
-                if (ctx != null) {
-                  Scrollable.ensureVisible(ctx,
-                      duration: const Duration(milliseconds: 300));
-                }
-              });
-            },
-            child: const Text('Customise'),
-          ),
-        ),
-      );
-    }
+  /// The edit-mode toolbar (only shown while editing): Add Tile, columns
+  /// stepper, Reset, hint text, Done.
+  Widget _buildEditToolbar(TrackerProvider provider) {
     final unplaced = TileCatalog.all
         .where((t) => _layout.find(t.key) == null)
         .toList();

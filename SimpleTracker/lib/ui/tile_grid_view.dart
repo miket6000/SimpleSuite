@@ -1,9 +1,12 @@
 import 'dart:math' show sqrt;
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'tile_catalog.dart';
+import 'tile_drag_recognizer.dart';
 import 'tile_layout.dart';
 
 /// Editable grid of telemetry tiles. Every grid position is a fixed
@@ -37,12 +40,23 @@ final class TileGridView extends StatefulWidget {
   /// coordinates — that broke tile taps/drags on the phone).
   final double scale;
 
+  /// Optional page-scroll controller (the narrow/phone layout's scroll
+  /// view). While a tile drag is in progress, drags near a screen edge
+  /// auto-scroll this controller so off-screen tiles become reachable.
+  final ScrollController? autoScrollController;
+
+  /// The key on the scroll view that hosts this grid — its global bounds
+  /// define the auto-scroll edge zones.
+  final GlobalKey? autoScrollBoundsKey;
+
   const TileGridView({
     super.key,
     required this.layout,
     required this.editable,
     required this.snapshot,
     this.scale = 1.0,
+    this.autoScrollController,
+    this.autoScrollBoundsKey,
     this.onLayoutChanged,
   });
 
@@ -88,8 +102,13 @@ class _TileGridViewState extends State<TileGridView> {
   // keyboard-removal selection (last pressed tile in edit mode)
   String? _selectedKey;
 
+  // edge auto-scroll while dragging (phone layout)
+  Offset? _lastPointerGlobal;
+  Timer? _autoScrollTimer;
+
   @override
   void dispose() {
+    _autoScrollTimer?.cancel();
     _focusNode.dispose();
     super.dispose();
   }
@@ -143,6 +162,57 @@ class _TileGridViewState extends State<TileGridView> {
     _dragTranslation = Offset.zero;
     _resizeKey = null;
     _pendingValid = false;
+    _lastPointerGlobal = null;
+    _autoScrollTimer?.cancel();
+    _autoScrollTimer = null;
+  }
+
+  // Edge auto-scroll: while dragging, a pointer near the top/bottom of
+  // the visible area scrolls the page under the finger (and the dragged
+  // tile follows it), so off-screen tiles stay reachable with scroll
+  // disabled by the drag itself holding the gesture arena.
+  void _startAutoScroll() {
+    _autoScrollTimer?.cancel();
+    _autoScrollTimer =
+        Timer.periodic(const Duration(milliseconds: 16), (_) => _autoScrollTick());
+  }
+
+  void _autoScrollTick() {
+    final pointer = _lastPointerGlobal;
+    final controller = widget.autoScrollController;
+    if (pointer == null || _dragKey == null || controller == null) return;
+    if (!controller.hasClients) return;
+    final position = controller.position;
+    final boundsKey = widget.autoScrollBoundsKey;
+    if (boundsKey == null) return;
+    final ctx = boundsKey.currentContext;
+    if (ctx == null) return;
+    final box = ctx.findRenderObject() as RenderBox;
+    if (!box.attached) return;
+    final top = box.localToGlobal(Offset.zero).dy;
+    final bottom = top + box.size.height;
+    const edgeZone = 76.0;
+    const maxSpeed = 13.0;
+    double delta = 0;
+    if (pointer.dy < top + edgeZone) {
+      final t = ((top + edgeZone - pointer.dy) / edgeZone).clamp(0.0, 1.0);
+      delta = -maxSpeed * t;
+    } else if (pointer.dy > bottom - edgeZone) {
+      final t = ((pointer.dy - (bottom - edgeZone)) / edgeZone).clamp(0.0, 1.0);
+      delta = maxSpeed * t;
+    }
+    if (delta == 0) return;
+    final target = (position.pixels + delta)
+        .clamp(position.minScrollExtent, position.maxScrollExtent);
+    if (target == position.pixels) return;
+    final applied = target - position.pixels;
+    position.jumpTo(target);
+    // the page scrolled by `applied`: shift the drag translation so the
+    // tile keeps following the (stationary) finger
+    setState(() {
+      _dragTranslation =
+          Offset(_dragTranslation.dx, _dragTranslation.dy + applied);
+    });
   }
 
   // ------------------------------------------------------------- build
@@ -235,6 +305,36 @@ class _TileGridViewState extends State<TileGridView> {
     );
   }
 
+  /// Grid-local coordinate for a global position (live — includes the
+  /// current scroll offset).
+  Offset _globalToGridLocal(Offset global) {
+    final box = context.findRenderObject() as RenderBox;
+    return box.globalToLocal(global);
+  }
+
+  /// The resize grip and remove button sit on top of the tile card; a
+  /// pointer inside them must go to their own handlers, not the drag.
+  bool _overlayControlsContain(TilePlacement tp, Offset global) {
+    final local = _globalToGridLocal(global);
+    // the chrome widgets are laid out UNSCALED inside the scaled tile
+    // (screen-fixed control sizes), so the exclusion rects match them
+    final gripSize = 28.0;
+    final chromeSize = 24.0;
+    final gripRect = Rect.fromLTWH(
+      _x(tp.col) + _w(tp.colSpan) - gripSize,
+      _y(tp.row) + _h(tp.rowSpan) - gripSize,
+      gripSize,
+      gripSize,
+    );
+    final closeRect = Rect.fromLTWH(
+      _x(tp.col) + _w(tp.colSpan) - chromeSize,
+      _y(tp.row),
+      chromeSize,
+      chromeSize,
+    );
+    return gripRect.contains(local) || closeRect.contains(local);
+  }
+
   bool _cellCovered(int col, int row) {
     for (final p in widget.layout.placements) {
       if (col >= p.col &&
@@ -283,28 +383,53 @@ class _TileGridViewState extends State<TileGridView> {
 
   Widget _buildTile(TilePlacement tp, TileCatalog spec) {
     final selected = _selectedKey == tp.key;
-    return GestureDetector(
+    // Hold-to-drag recognizer (mouse: immediate; touch: ~220 ms hold).
+    // A plain pan recognizer loses vertical drags to the page scroll's
+    // vertical recognizer in the gesture arena (on-device finding); the
+    // hold-to-claim pattern gives the drag the pointer decisively and
+    // lets quick flicks still scroll the page.
+    return RawGestureDetector(
       behavior: HitTestBehavior.opaque,
-      onTap: widget.editable
-          ? () {
-              setState(() => _selectedKey = tp.key);
-              // Java select() always requests focus — without it the
-              // tap-select + X/Delete keyboard removal never fires
-              // (G4 blocking finding 1).
-              _focusNode.requestFocus();
-            }
-          : null,
-      onPanStart: widget.editable ? (d) => _dragStart(tp, d) : null,
-      onPanUpdate: widget.editable && _dragKey == tp.key
-          ? _dragUpdate
-          : null,
-      onPanEnd: widget.editable && _dragKey == tp.key ? _dragEnd : null,
-      onPanCancel: widget.editable && _dragKey == tp.key
-          ? _gestureCancel
-          : null,
+      gestures: <Type, GestureRecognizerFactory>{
+        TileDragGestureRecognizer:
+            GestureRecognizerFactoryWithHandlers<TileDragGestureRecognizer>(
+          () => TileDragGestureRecognizer(
+            localFromGlobal: _globalToGridLocal,
+          ),
+          (instance) {
+            // (re)assigned on every build — RawGestureDetector reuses the
+            // recognizer instance and re-runs this initializer, so the
+            // callbacks must live here (constructor-captured closures go
+            // stale with the first build's state).
+            instance.onTap = widget.editable
+                ? () {
+                    setState(() => _selectedKey = tp.key);
+                    // Java select() always requests focus — without it the
+                    // tap-select + X/Delete keyboard removal never fires
+                    // (G4 blocking finding 1).
+                    _focusNode.requestFocus();
+                  }
+                : () {};
+            instance.onDragStart =
+                widget.editable ? (d) => _dragStart(tp, d) : (_) {};
+            instance.onDragUpdate = widget.editable && _dragKey == tp.key
+                ? _dragUpdate
+                : (_) {};
+            instance.onDragEnd =
+                widget.editable && _dragKey == tp.key ? _dragEnd : (_) {};
+            instance.onDragCancel = widget.editable && _dragKey == tp.key
+                ? _gestureCancel
+                : () {};
+            instance.shouldClaim =
+                (global) => !_overlayControlsContain(tp, global);
+          },
+        ),
+      },
       child: _TileCard(
         spec: spec,
         scale: widget.scale,
+        gridLocalFromGlobal: _globalToGridLocal,
+        resizing: _resizeKey == tp.key,
         value: spec.value(widget.snapshot),
         good: spec.good?.call(widget.snapshot),
         editable: widget.editable,
@@ -325,8 +450,6 @@ class _TileGridViewState extends State<TileGridView> {
   }
 
   void _dragStart(TilePlacement tp, DragStartDetails d) {
-    // ignore: avoid_print
-    print('DRAG-START key=${tp.key} local=${d.localPosition}');
     _cancelGesture();
     setState(() {
       _dragKey = tp.key;
@@ -334,20 +457,24 @@ class _TileGridViewState extends State<TileGridView> {
       _focusNode.requestFocus();
       _dragStartLocal = d.localPosition;
       _dragTranslation = Offset.zero;
+      _lastPointerGlobal = d.globalPosition;
     });
+    _startAutoScroll();
   }
 
   void _dragUpdate(DragUpdateDetails d) {
-    // ignore: avoid_print
-    print('DRAG-UPDATE local=${d.localPosition}');
     final p = widget.layout.find(_dragKey!);
     if (p == null) return;
+    _lastPointerGlobal = d.globalPosition;
     setState(() {
       _dragTranslation = d.localPosition - _dragStartLocal;
-      final topLeftX = _x(p.col) + _dragTranslation.dx;
-      final topLeftY = _y(p.row) + _dragTranslation.dy;
-      _pendingCol = _clampCol(topLeftX);
-      _pendingRow = _clampRow(topLeftY);
+      // snap target = the cell under the tile's CENTER (feels like the
+      // tile lands under the finger; stable for multi-cell spans), not
+      // the top-left corner (on-device feedback)
+      final centerX = _x(p.col) + _dragTranslation.dx + _w(p.colSpan) / 2;
+      final centerY = _y(p.row) + _dragTranslation.dy + _h(p.rowSpan) / 2;
+      _pendingCol = _clampCol(centerX);
+      _pendingRow = _clampRow(centerY);
       _pendingValid = widget.layout.isFree(
           _pendingCol, _pendingRow, p.colSpan, p.rowSpan, p.key);
     });
@@ -358,8 +485,8 @@ class _TileGridViewState extends State<TileGridView> {
   }
 
   void _dragEnd(DragEndDetails d) {
-    // ignore: avoid_print
-    print('DRAG-END pending=($_pendingCol,$_pendingRow) valid=$_pendingValid');
+    _autoScrollTimer?.cancel();
+    _autoScrollTimer = null;
     final key = _dragKey!;
     final p = widget.layout.find(key);
     _dragKey = null;
@@ -407,6 +534,8 @@ class _TileGridViewState extends State<TileGridView> {
   }
 
   void _resizeEnd(DragEndDetails d) {
+    _autoScrollTimer?.cancel();
+    _autoScrollTimer = null;
     final key = _resizeKey!;
     final p = widget.layout.find(key);
     _resizeKey = null;
@@ -438,6 +567,8 @@ final class _Highlight {
 class _TileCard extends StatelessWidget {
   final TileCatalog spec;
   final double scale;
+  final TileDragLocalFromGlobal gridLocalFromGlobal;
+  final bool resizing;
   final String? value;
   final bool? good;
   final bool editable;
@@ -457,6 +588,8 @@ class _TileCard extends StatelessWidget {
   const _TileCard({
     required this.spec,
     required this.scale,
+    required this.gridLocalFromGlobal,
+    required this.resizing,
     required this.value,
     required this.good,
     required this.editable,
@@ -573,16 +706,42 @@ class _TileCard extends StatelessWidget {
                 right: 0,
                 child: MouseRegion(
                   cursor: SystemMouseCursors.resizeDownRight,
-                  child: GestureDetector(
-                    onPanStart: onResizePanStart,
-                    onPanUpdate: onResizePanUpdate,
-                    onPanEnd: onResizePanEnd,
-                    onPanCancel: onResizePanCancel,
+                  child: RawGestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    gestures: <Type, GestureRecognizerFactory>{
+                      // Claims the pointer on touch-down: touching the grip
+                      // means resize, and the page scroll's vertical
+                      // recognizer otherwise beats a pan recognizer for
+                      // vertical drags in the gesture arena (on-device
+                      // finding — resize was impossible on the phone).
+                      TileDragGestureRecognizer:
+                          GestureRecognizerFactoryWithHandlers<
+                              TileDragGestureRecognizer>(
+                        () => TileDragGestureRecognizer(
+                          localFromGlobal: gridLocalFromGlobal,
+                          claimOnDown: true,
+                        ),
+                        (instance) {
+                          instance.onDragStart = editable
+                              ? (onResizePanStart ?? (_) {})
+                              : (_) {};
+                          instance.onDragUpdate = editable && resizing
+                              ? (onResizePanUpdate ?? (_) {})
+                              : (_) {};
+                          instance.onDragEnd = editable && resizing
+                              ? (onResizePanEnd ?? (_) {})
+                              : (_) {};
+                          instance.onDragCancel = editable && resizing
+                              ? (onResizePanCancel ?? () {})
+                              : () {};
+                        },
+                      ),
+                    },
                     child: const SizedBox(
-                      width: 14,
-                      height: 14,
+                      width: 28,
+                      height: 28,
                       child: Icon(Icons.open_in_full,
-                          size: 12, color: Colors.white38),
+                          size: 14, color: Colors.white38),
                     ),
                   ),
                 ),
