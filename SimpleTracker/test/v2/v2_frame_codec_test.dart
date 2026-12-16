@@ -72,6 +72,38 @@ void main() {
       V2FrameCodec.encode(V2Protocol.typeRspErr, 9, [0x03]),
       hex('A5 5A 02 03 09 00 01 00 03 E2 F0'),
     );
+
+    // v2.1 device HELLO (Appendix A vector #2b): fw 2.1 caps 0x001B
+    expect(
+      V2FrameCodec.encode(
+          V2Protocol.typeRspOk, 1, hex('02 01 1B 00 4D 3C 2B 1A')),
+      hex('A5 5A 02 02 01 00 08 00 02 01 1B 00 4D 3C 2B 1A 08 FC'),
+    );
+
+    // 9) CHANNEL_AUDIT cmd SEQ=5 dwell=1000 stop_on_free=1
+    expect(
+      V2FrameCodec.encode(V2Protocol.typeCmd, 5, hex('15 E8 03 01')),
+      hex('A5 5A 02 01 05 00 04 00 15 E8 03 01 8F 71'),
+    );
+
+    // 10) EVT_CHANNEL_HIT event SEQ=6  ch=2 busy, uid a1b2c3d4 rssi -72
+    expect(
+      V2FrameCodec.encode(V2Protocol.typeEvt, 6, hex('0A 02 D4 C3 B2 A1 B8')),
+      hex('A5 5A 02 04 06 00 07 00 0A 02 D4 C3 B2 A1 B8 D0 99'),
+    );
+
+    // 11) EVT_PAIR_STATUS event SEQ=7  uid a1b2c3d4 NO_CHANNEL rssi -72
+    expect(
+      V2FrameCodec.encode(
+          V2Protocol.typeEvt, 7, hex('03 D4 C3 B2 A1 03 B8')),
+      hex('A5 5A 02 04 07 00 07 00 03 D4 C3 B2 A1 03 B8 60 75'),
+    );
+
+    // 12) EVT_CHANNEL_AUDIT_DONE event SEQ=8  free_ch=5
+    expect(
+      V2FrameCodec.encode(V2Protocol.typeEvt, 8, hex('0B 05')),
+      hex('A5 5A 02 04 08 00 02 00 0B 05 2B 13'),
+    );
   });
 
   test('decode round-trips all vector types', () {

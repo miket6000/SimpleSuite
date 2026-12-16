@@ -8,9 +8,15 @@ import 'fake_v2_device.dart';
 /// Phase 6.3 provider flows against a scripted v2 device (async events).
 /// Port of the Java TrackerProviderV2Test (7 scenarios).
 const uidB = 'ecceb7e8';
+const uidC = '11223344';
 
-FakeV2Device makeFake({int infoVbat = 0}) {
+List<int> le32(int v) =>
+    [v & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF, (v >> 24) & 0xFF];
+
+FakeV2Device makeFake({int infoVbat = 0, int? frequencyHz, int caps = 0x0B}) {
   final fake = FakeV2Device();
+  // caps must be set BEFORE uid (the HELLO payload is built in the setter)
+  fake.caps = caps;
   fake.uid = 'd0f85e68';
   // INFO: 16-B payload [freq4][sf][bw][cr][pwr][mode][vbat2][uptime4][fw]
   final info = List<int>.filled(16, 0);
@@ -25,9 +31,16 @@ FakeV2Device makeFake({int infoVbat = 0}) {
   info[8] = 2;
   fake.onCommand(V2Protocol.opInfo, info, const []);
   fake.onCommand(V2Protocol.opSubsRead, [0], const []);
-  // SETTINGS_GET one-shot table: [n=1]['b'][value u32 = 4]
-  fake.onCommand(
-      V2Protocol.opSettingsGet, [1, 0x62, 4, 0, 0, 0], const []);
+  // SETTINGS_GET one-shot table: [n][key u8][value u32 LE]×n — 'b' = 4,
+  // plus an optional explicit 'f' so tests can drive the pair-channel
+  // label derivation (default: no 'f' row → the compiled default
+  // 434000000 stays, i.e. CH0 on the preset grid).
+  final table = <int>[frequencyHz != null ? 2 : 1];
+  if (frequencyHz != null) {
+    table.addAll([0x66, ...le32(frequencyHz)]); // 'f'
+  }
+  table.addAll([0x62, 4, 0, 0, 0]); // 'b' = 4
+  fake.onCommand(V2Protocol.opSettingsGet, table, const []);
   return fake;
 }
 
@@ -59,6 +72,16 @@ List<int> evtPairStatus(String uidHex, int status) {
   final out = <int>[V2Protocol.evtPairStatus, ..._uidBytes(uidHex)];
   out.addAll([status, 0xD8]);
   return out;
+}
+
+/// spec 6.1 v2.1: [ev][ch u8][uid u32][rssi i8] — the channel comes FIRST
+List<int> evtChannelHit(int ch, String uidHex, {int rssi = 0xD8}) {
+  return [
+    V2Protocol.evtChannelHit,
+    ch,
+    ..._uidBytes(uidHex),
+    rssi,
+  ];
 }
 
 List<int> evtTelemetry(String uidHex) {
@@ -188,6 +211,60 @@ void main() {
     provider.dispose();
   });
 
+  test('paired device shows its channel, unpaired keeps the placeholder',
+      () async {
+    final fake = makeFake();
+    final provider = await connectProvider(fake);
+    fake.onCommand(V2Protocol.opDiscover, const [], [
+      evtDiscovered(uidB),
+      evtDiscovered(uidC),
+      evtDiscoveryDone(2),
+    ]);
+    await provider.startScan();
+    await pumpUntil(
+        fake,
+        () async =>
+            provider.discoveredDevices.containsKey(uidB) &&
+            provider.discoveredDevices.containsKey(uidC));
+    // Discovery-owned devices carry no channel data (EVT_DISCOVERED is
+    // uid+rssi only) → the sidebar row keeps the 'CH—' placeholder.
+    expect(provider.discoveredDevices[uidB]!.channelLabel, 'CH—');
+    expect(provider.discoveredDevices[uidC]!.channelLabel, 'CH—');
+    // SUBSCRIBE AUTO_PAIR → RSP_OK → EVT_PAIR_STATUS ACKED
+    fake.onCommand(V2Protocol.opSubscribe, const [],
+        [evtPairStatus(uidB, 0)]);
+    await provider.selectRemoteUID(uidB);
+    await pumpUntil(
+        fake, () async => provider.state == TrackerState.tracking);
+    // The firmware pairs against the GS's CURRENT settings; the fake
+    // never sent an 'f' row, so the compiled default 434000000 applies —
+    // CH0, the discovery channel. Truthful, not a placeholder.
+    expect(provider.discoveredDevices[uidB]!.channelLabel, 'CH0');
+    // The unselected device was never paired: still no channel.
+    expect(provider.discoveredDevices[uidC]!.channelLabel, 'CH—');
+    provider.dispose();
+  });
+
+  test('pair channel label falls back to MHz off the preset grid',
+      () async {
+    // 434.550 MHz is between the 200 kHz grid points (434.4 / 434.6):
+    // the pair must label the frequency, not a fabricated channel.
+    final fake = makeFake(frequencyHz: 434550000);
+    final provider = await connectProvider(fake);
+    fake.onCommand(V2Protocol.opDiscover, const [],
+        [evtDiscovered(uidB), evtDiscoveryDone(1)]);
+    await provider.startScan();
+    await pumpUntil(
+        fake, () async => provider.discoveredDevices.containsKey(uidB));
+    fake.onCommand(V2Protocol.opSubscribe, const [],
+        [evtPairStatus(uidB, 0)]);
+    await provider.selectRemoteUID(uidB);
+    await pumpUntil(
+        fake, () async => provider.state == TrackerState.tracking);
+    expect(provider.discoveredDevices[uidB]!.channelLabel, '434.55 MHz');
+    provider.dispose();
+  });
+
   test('subscribe acked with no pair status stays pairing (no wedge)',
       () async {
     final fake = makeFake();
@@ -302,4 +379,341 @@ void main() {
     expect(provider.isConnected, isFalse);
     provider.dispose();
   }, timeout: const Timeout(Duration(seconds: 15)));
+  // (v2.1 tests appended below)
+const uidForeign = 'a1b2c3d4';
+
+int radioConfigCount(FakeV2Device fake) => fake.sentFrames
+    .where((f) => (f[8] & 0xFF) == V2Protocol.opRadioConfig)
+    .length;
+
+/// The args of the LAST RADIO_CONFIG frame: [freq u32][sf][bw][cr][pwr]
+/// (frame = 8 B header + opcode + args + 2 B CRC, per spec §3)
+List<int> lastRadioConfig(FakeV2Device fake) {
+  final f = fake.sentFrames
+      .lastWhere((f) => (f[8] & 0xFF) == V2Protocol.opRadioConfig);
+  final plen = f[6] | (f[7] << 8);
+  return f.sublist(9, 9 + plen - 1); // minus the opcode byte
+}
+
+int unsubscribeCount(FakeV2Device fake) => fake.sentFrames
+    .where((f) => (f[8] & 0xFF) == V2Protocol.opUnsubscribe)
+    .length;
+
+test('channel hit records a foreign tracker with its channel', () async {
+  final fake = makeFake(caps: 0x1B);
+  final provider = await connectProvider(fake);
+  // our own pair flow sweeps: the audit hears a foreign pair on CH7 and
+  // then finds CH2 free for us
+  fake.onCommand(V2Protocol.opDiscover, const [],
+      [evtDiscovered(uidB), evtDiscoveryDone(1)]);
+  await provider.startScan();
+  await pumpUntil(
+      fake, () async => provider.discoveredDevices.containsKey(uidB));
+  fake.onCommand(V2Protocol.opSubscribe, const [], [
+    evtChannelHit(7, uidForeign),
+    evtChannelHit(2, uidB),
+    evtPairStatus(uidB, 0),
+  ], _uidBytes(uidB)); // only B's AUTO_PAIR subscribe
+  await provider.selectRemoteUID(uidB);
+  await pumpUntil(
+      fake, () async => provider.state == TrackerState.tracking);
+  // the chosen-channel hit is our pair's channel truth
+  expect(provider.discoveredDevices[uidB]!.channelName, 'CH2');
+  expect(provider.discoveredDevices[uidB]!.isPaired, isTrue);
+  expect(provider.discoveredDevices[uidB]!.pairedElsewhere, isFalse);
+  // the foreign hit created a row that was never DISCOVERED, with the
+  // channel truth and the paired-elsewhere model
+  final foreign = provider.discoveredDevices[uidForeign]!;
+  expect(foreign.channelName, 'CH7');
+  expect(foreign.isPaired, isFalse);
+  expect(foreign.pairedElsewhere, isTrue);
+  provider.dispose();
+});
+
+test('listen-only: radio config to the preset channel + subscribe flags=0',
+    () async {
+  final fake = makeFake(caps: 0x1B);
+  final provider = await connectProvider(fake);
+  fake.onCommand(V2Protocol.opDiscover, const [],
+      [evtDiscovered(uidB), evtDiscoveryDone(1)]);
+  await provider.startScan();
+  await pumpUntil(
+      fake, () async => provider.discoveredDevices.containsKey(uidB));
+  // our own pair sweeps: the audit hears the foreign C on CH7, chooses
+  // CH2 for us; the foreign hit row is what we then listen to
+  fake.onCommand(V2Protocol.opSubscribe, const [], [
+    evtChannelHit(7, uidForeign),
+    evtChannelHit(2, uidB),
+    evtPairStatus(uidB, 0),
+  ], _uidBytes(uidB));
+  await provider.selectRemoteUID(uidB);
+  await pumpUntil(
+      fake, () async => provider.state == TrackerState.tracking);
+  final cfgCount = radioConfigCount(fake);
+  final subCount = fake.sentFrames
+      .where((f) => (f[8] & 0xFF) == V2Protocol.opSubscribe)
+      .length;
+
+  // now listen to the foreign tracker: RADIO_CONFIG to CH7's preset
+  // (434.000 + 7×200 kHz, SF10/BW62.5), then SUBSCRIBE flags=0 — no pair.
+  // The C subscribe has no script: the fake answers a plain RSP_OK.
+  await provider.selectRemoteUID(uidForeign);
+  await pumpUntil(
+      fake, () async => provider.state == TrackerState.listening);
+  expect(provider.isListenOnly, isTrue);
+  expect(provider.listenOnlyUid, uidForeign);
+  expect(provider.listenOnlyChannel, 7);
+  expect(radioConfigCount(fake), cfgCount + 1);
+  final cfg = lastRadioConfig(fake);
+  final freq =
+      434000000 + 7 * 200000; // §9.1: CH7 = 435.4 MHz
+  final freqLe = [freq & 0xFF, (freq >> 8) & 0xFF, (freq >> 16) & 0xFF,
+      (freq >> 24) & 0xFF];
+  expect(cfg, [...freqLe, 10, 3, 1, 22]); // settings cr/power carried
+  final subs = fake.sentFrames
+      .where((f) => (f[8] & 0xFF) == V2Protocol.opSubscribe)
+      .toList();
+  expect(subs.length, subCount + 1);
+  expect(subs.last.sublist(9, 14), [..._uidBytes(uidForeign), 0x00]);
+  // the user-facing state says listening, not tracking
+  expect(provider.state.displayName, 'Listening (passive)');
+  provider.dispose();
+});
+
+test('listen-only suppresses VOLTAGE_REQ (strict no-interference)',
+    () async {
+  final fake = makeFake(caps: 0x1B);
+  final provider = await connectProvider(fake);
+  fake.onCommand(V2Protocol.opDiscover, const [],
+      [evtDiscovered(uidB), evtDiscoveryDone(1)]);
+  await provider.startScan();
+  await pumpUntil(
+      fake, () async => provider.discoveredDevices.containsKey(uidB));
+  fake.onCommand(V2Protocol.opSubscribe, const [], [
+    evtChannelHit(7, uidForeign),
+    evtChannelHit(2, uidB),
+    evtPairStatus(uidB, 0),
+  ], _uidBytes(uidB));
+  await provider.selectRemoteUID(uidB);
+  await pumpUntil(
+      fake, () async => provider.state == TrackerState.tracking);
+  await provider.selectRemoteUID(uidForeign);
+  await pumpUntil(
+      fake, () async => provider.state == TrackerState.listening);
+  final voltageBefore = fake.sentFrames
+      .where((f) => (f[8] & 0xFF) == V2Protocol.opVoltageReq)
+      .length;
+  await provider.requestVoltage(uidForeign);
+  expect(
+      fake.sentFrames
+          .where((f) => (f[8] & 0xFF) == V2Protocol.opVoltageReq)
+          .length,
+      voltageBefore);
+  provider.dispose();
+});
+
+test('own pair after a listen-only detaches and restores the channel',
+    () async {
+  final fake = makeFake(caps: 0x1B);
+  final provider = await connectProvider(fake);
+  fake.onCommand(V2Protocol.opDiscover, const [], [
+    evtDiscovered(uidB),
+    evtDiscovered(uidC),
+    evtDiscoveryDone(2),
+  ]);
+  await provider.startScan();
+  await pumpUntil(
+      fake,
+      () async =>
+          provider.discoveredDevices.containsKey(uidB) &&
+          provider.discoveredDevices.containsKey(uidC));
+  // pair our own B first: the sweep hears the foreign C on CH7 and
+  // chooses CH2 for us — C is now paired-elsewhere with a known channel
+  fake.onCommand(V2Protocol.opSubscribe, const [], [
+    evtChannelHit(7, uidC),
+    evtChannelHit(2, uidB),
+    evtPairStatus(uidB, 0),
+  ], _uidBytes(uidB));
+  await provider.selectRemoteUID(uidB);
+  await pumpUntil(
+      fake, () async => provider.state == TrackerState.tracking);
+  // listen to the foreign C on CH7 (its subscribe: plain RSP_OK)
+  await provider.selectRemoteUID(uidC);
+  await pumpUntil(
+      fake, () async => provider.state == TrackerState.listening);
+  // then pair our own B again: the radio must go back to the discovery
+  // channel (the pre-pair sweep + PAIR_CMD need it) BEFORE the AUTO_PAIR
+  // flow; replaying B's script re-acks the pair
+  final cfgBefore = radioConfigCount(fake);
+  await provider.selectRemoteUID(uidB);
+  await pumpUntil(
+      fake, () async => provider.state == TrackerState.tracking);
+  expect(provider.isListenOnly, isFalse);
+  expect(radioConfigCount(fake), cfgBefore + 1);
+  // restore = the pre-listen snapshot (the connect defaults: 434000000)
+  final cfg = lastRadioConfig(fake);
+  expect(cfg.sublist(0, 4), [0x80, 0x50, 0xDE, 0x19]); // 434000000 LE
+  expect(cfg.sublist(4), [9, 4, 1, 22]);
+  // and the own pair used AUTO_PAIR (flags bit 0), not the listen flow
+  final subs = fake.sentFrames
+      .where((f) => (f[8] & 0xFF) == V2Protocol.opSubscribe)
+      .toList();
+  expect(subs.last.sublist(9, 14), [..._uidBytes(uidB), 0x01]);
+  provider.dispose();
+});
+
+test('reconnect re-runs the listen-only flow for the foreign tracker',
+    () async {
+  final fake = makeFake(caps: 0x1B);
+  final provider = await connectProvider(fake);
+  fake.onCommand(V2Protocol.opDiscover, const [],
+      [evtDiscovered(uidB), evtDiscoveryDone(1)]);
+  await provider.startScan();
+  await pumpUntil(
+      fake, () async => provider.discoveredDevices.containsKey(uidB));
+  fake.onCommand(V2Protocol.opSubscribe, const [], [
+    evtChannelHit(7, uidForeign),
+    evtChannelHit(2, uidB),
+    evtPairStatus(uidB, 0),
+  ], _uidBytes(uidB));
+  await provider.selectRemoteUID(uidB);
+  await pumpUntil(
+      fake, () async => provider.state == TrackerState.tracking);
+  await provider.selectRemoteUID(uidForeign);
+  await pumpUntil(
+      fake, () async => provider.state == TrackerState.listening);
+  // disconnect + reconnect: the listen-only flow must be re-run (no
+  // AUTO_PAIR for the foreign tracker, ever)
+  await provider.disconnect();
+  final cfgBefore = radioConfigCount(fake);
+  final subForeignBefore = fake.sentFrames
+      .where((f) => (f[8] & 0xFF) == V2Protocol.opSubscribe)
+      .where((f) => f.sublist(9, 13).toString() ==
+          _uidBytes(uidForeign).toString())
+      .length;
+  await provider.connect();
+  await pumpUntil(
+      fake, () async => provider.state == TrackerState.listening);
+  expect(provider.listenOnlyUid, uidForeign);
+  expect(radioConfigCount(fake), greaterThan(cfgBefore));
+  final subs = fake.sentFrames
+      .where((f) => (f[8] & 0xFF) == V2Protocol.opSubscribe)
+      .where((f) => f.sublist(9, 13).toString() ==
+          _uidBytes(uidForeign).toString())
+      .toList();
+  expect(subs.length, greaterThan(subForeignBefore));
+  expect(subs.last.sublist(13, 14), [0x00]); // flags=0 again, never AUTO_PAIR
+  provider.dispose();
+});
+
+test('pair budget adapts to CAP_CHANNEL_AUDIT (§5.4)', () async {
+  final oldFw = makeFake(caps: 0x0B);
+  final oldProvider = await connectProvider(oldFw);
+  expect(oldProvider.pairBudget, const Duration(milliseconds: 8000));
+  oldProvider.dispose();
+  final v21 = makeFake(caps: 0x1B);
+  final newProvider = await connectProvider(v21);
+  expect(newProvider.pairBudget, const Duration(milliseconds: 68000));
+  newProvider.dispose();
+});
+
+test('pair watchdog gives up at the budget and unsubscribes the row',
+    () async {
+  final fake = makeFake(caps: 0x0B); // 8 s budget
+  final provider = await connectProvider(fake)
+    ..pairBudgetOverride = const Duration(milliseconds: 50);
+  fake.onCommand(V2Protocol.opDiscover, const [],
+      [evtDiscovered(uidB), evtDiscoveryDone(1)]);
+  await provider.startScan();
+  await pumpUntil(
+      fake, () async => provider.discoveredDevices.containsKey(uidB));
+  fake.onCommand(V2Protocol.opSubscribe, const [], const []); // no events
+  await provider.selectRemoteUID(uidB);
+  expect(provider.state, TrackerState.pairing);
+  await pumpUntil(
+      fake, () async => provider.state == TrackerState.idle);
+  // §4.8 hygiene: the created-but-unpaired row is unsubscribed
+  expect(unsubscribeCount(fake), 1);
+  provider.dispose();
+});
+
+test('NO_CHANNEL (status 3) fails the pair, logs and unsubscribes',
+    () async {
+  final fake = makeFake(caps: 0x1B);
+  final provider = await connectProvider(fake);
+  fake.onCommand(V2Protocol.opDiscover, const [],
+      [evtDiscovered(uidB), evtDiscoveryDone(1)]);
+  await provider.startScan();
+  await pumpUntil(
+      fake, () async => provider.discoveredDevices.containsKey(uidB));
+  // every channel busy: hits for CH1..CH2 then NO_CHANNEL (truncated set
+  // is enough to drive the flow)
+  fake.onCommand(V2Protocol.opSubscribe, const [], [
+    evtChannelHit(1, uidForeign, rssi: 0xB8),
+    evtChannelHit(2, '99998888', rssi: 0xC0),
+    evtPairStatus(uidB, 3),
+  ]);
+  await provider.selectRemoteUID(uidB);
+  await pumpUntil(
+      fake, () async => provider.state == TrackerState.idle);
+  expect(unsubscribeCount(fake), 1);
+  // the audit hits recorded the busy channels with their truth
+  expect(provider.discoveredDevices[uidForeign]!.channelName, 'CH1');
+  expect(provider.discoveredDevices['99998888']!.channelName, 'CH2');
+  provider.dispose();
+});
+
+test('unknown pair status degrades conservatively (never throws)',
+    () async {
+  final fake = makeFake(caps: 0x0B);
+  final provider = await connectProvider(fake);
+  fake.onCommand(V2Protocol.opDiscover, const [],
+      [evtDiscovered(uidB), evtDiscoveryDone(1)]);
+  await provider.startScan();
+  await pumpUntil(
+      fake, () async => provider.discoveredDevices.containsKey(uidB));
+  fake.onCommand(V2Protocol.opSubscribe, const [],
+      [evtPairStatus(uidB, 99)]);
+  await provider.selectRemoteUID(uidB);
+  await pumpUntil(
+      fake, () async => provider.state == TrackerState.idle);
+  provider.dispose();
+});
+
+test('old firmware keeps the CR-1 settings-derived channel label',
+    () async {
+  final fake = makeFake(caps: 0x0B); // no cap 4 → fallback path
+  final provider = await connectProvider(fake);
+  fake.onCommand(V2Protocol.opDiscover, const [],
+      [evtDiscovered(uidB), evtDiscoveryDone(1)]);
+  await provider.startScan();
+  await pumpUntil(
+      fake, () async => provider.discoveredDevices.containsKey(uidB));
+  fake.onCommand(V2Protocol.opSubscribe, const [],
+      [evtPairStatus(uidB, 0)]);
+  await provider.selectRemoteUID(uidB);
+  await pumpUntil(
+      fake, () async => provider.state == TrackerState.tracking);
+  // the connect defaults (434000000) are on the CH0 preset grid
+  expect(provider.discoveredDevices[uidB]!.channelName, 'CH0');
+  provider.dispose();
+});
+
+test('v2.1 pair ack without a hit keeps the honest CH— label', () async {
+  final fake = makeFake(caps: 0x1B);
+  final provider = await connectProvider(fake);
+  fake.onCommand(V2Protocol.opDiscover, const [],
+      [evtDiscovered(uidB), evtDiscoveryDone(1)]);
+  await provider.startScan();
+  await pumpUntil(
+      fake, () async => provider.discoveredDevices.containsKey(uidB));
+  fake.onCommand(V2Protocol.opSubscribe, const [],
+      [evtPairStatus(uidB, 0)]); // chosen-channel hit lost/evicted
+  await provider.selectRemoteUID(uidB);
+  await pumpUntil(
+      fake, () async => provider.state == TrackerState.tracking);
+  expect(provider.discoveredDevices[uidB]!.channelName, isNull);
+  expect(provider.discoveredDevices[uidB]!.channelLabel, 'CH—');
+  provider.dispose();
+});
 }

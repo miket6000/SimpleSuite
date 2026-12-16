@@ -32,6 +32,35 @@ void main() {
     expect(e.rssi, -81);
   });
 
+  test('v2.1 channel events decode (spec §6.1)', () {
+    // EVT_CHANNEL_HIT [ch u8][uid u32][rssi i8] — channel FIRST
+    final hit = parseV2Event(
+            V2Protocol.evtChannelHit, [0x02, ...uidBytes, 0xB8])
+        as ChannelHitEvent;
+    expect(hit.ch, 2);
+    expect(hit.uid, 'a1b2c3d4');
+    expect(hit.rssi, -72);
+    // wrong length → dropped whole (§4.18 byte-exactness)
+    expect(
+        parseV2Event(V2Protocol.evtChannelHit, [0x02, ...uidBytes]), isNull);
+    expect(parseV2Event(
+        V2Protocol.evtChannelHit, [0x02, ...uidBytes, 0xB8, 0x00]), isNull);
+
+    // EVT_CHANNEL_AUDIT_DONE [free_ch u8]
+    final done = parseV2Event(V2Protocol.evtChannelAuditDone, [0x05])
+        as ChannelAuditDoneEvent;
+    expect(done.freeCh, 5);
+    expect(parseV2Event(V2Protocol.evtChannelAuditDone, [5, 0]), isNull);
+  });
+
+  test('pair status 3 = NO_CHANNEL; unknown statuses degrade to null '
+      '(§6 preamble: failed pair, never a throw)', () {
+    expect(PairStatus.tryFrom(3), PairStatus.noChannel);
+    expect(PairStatus.tryFrom(0), PairStatus.acked);
+    expect(PairStatus.tryFrom(99), isNull);
+    expect(() => PairStatus.tryFrom(255), returnsNormally);
+  });
+
   test('telemetry requires exactly 24 bytes', () {
     // zero-packet telemetry: uid + rssi -72 + 19 zero bytes
     final body = [...uidBytes, 0xB8, ...List.filled(19, 0)];

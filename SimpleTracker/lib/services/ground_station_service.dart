@@ -218,6 +218,26 @@ class GroundStationService {
     return rsp != null && rsp.ok;
   }
 
+  /// RADIO_CONFIG (§4.3): `[freq u32][sf u8][bw u8][cr u8][tx_pwr u8]`.
+  /// `RSP_OK` once the radio re-entered receive on the new parameters.
+  /// ⚠ The device applies the v1 'C' logic: this REWRITES the settings
+  /// table ('f','s','b','c','d'). The v2.1 listen-only flow uses it to
+  /// passively tune to a foreign pair's channel and must snapshot the
+  /// prior settings to restore the discovery channel on detach.
+  /// Valid ranges (§4.3): sf 5–12, bw 0–6, cr 1–4, pwr −9…22.
+  Future<bool> radioConfig(
+      int freqHz, int sf, int bw, int codingRate, int txPowerDbm) async {
+    final payload = <int>[
+      ..._le32(freqHz),
+      sf & 0xFF,
+      bw & 0xFF,
+      codingRate & 0xFF,
+      txPowerDbm & 0xFF, // int8 on the wire (−9 → 0xF7)
+    ];
+    final rsp = await sendOp(V2Protocol.opRadioConfig, payload);
+    return rsp != null && rsp.ok;
+  }
+
   /// SUBSCRIBE (§4.8): flags bit 0 = AUTO_PAIR, bit 1 = LOCAL_FIX_STREAM.
   Future<bool> subscribe(String uid, int flags) async {
     final payload = List<int>.from(uidBytes(uid));

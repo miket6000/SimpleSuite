@@ -175,6 +175,34 @@ class V2SettingsService {
     return m;
   }
 
+  /// Channel label for a paired tracker, derived from the ground
+  /// station's CURRENT settings at pair time: the firmware runs the PAIR
+  /// flow against the current GS settings as the target channel
+  /// (firmware v2proto.c V2_OP_SUBSCRIBE, AUTO_PAIR → start_pair(f, s, b)).
+  /// The preset grid is matched by frequency only (SF/BW are not gated);
+  /// an off-grid frequency labels the MHz value; a missing frequency
+  /// returns null so the caller keeps the honest 'CH—' placeholder.
+  static String? pairChannelLabel(Map<String, Setting> settings) {
+    final f = settings['f'];
+    if (f == null) return null;
+    final freq = f.value;
+    for (final preset in channelPresets) {
+      if (preset.config.frequencyHz == freq) return 'CH${preset.number}';
+    }
+    return '${_formatMhz(freq)} MHz';
+  }
+
+  /// MHz with up to 3 decimals, trailing zeros trimmed ('434550000' Hz →
+  /// '434.55'), matching the preset naming's precision.
+  static String _formatMhz(int hz) {
+    var s = (hz / 1000000.0).toStringAsFixed(3);
+    while (s.endsWith('0')) {
+      s = s.substring(0, s.length - 1);
+    }
+    if (s.endsWith('.')) s = s.substring(0, s.length - 1);
+    return s;
+  }
+
   static List<ChannelPreset> _generateChannelPresets() {
     final presets = <ChannelPreset>[];
     for (var i = 0; i < 25; i++) {

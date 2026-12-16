@@ -47,6 +47,7 @@ abstract final class V2Protocol {
   static const int opReboot = 0x12;
   static const int opFactory = 0x13;
   static const int opDebugMode = 0x14;
+  static const int opChannelAudit = 0x15;
 
   // events (§6.1)
   static const int evtDiscovered = 0x01;
@@ -58,28 +59,38 @@ abstract final class V2Protocol {
   static const int evtOffline = 0x07;
   static const int evtOverflow = 0x08;
   static const int evtLocalFix = 0x09;
+  // v2.1 channel audit (§6.1); unknown event ids are dropped whole by the
+  // session (§6 preamble) so a v2.0 peer survives them.
+  static const int evtChannelHit = 0x0A;
+  static const int evtChannelAuditDone = 0x0B;
 
   // caps bits (§4.1)
   static const int capEvents = 1 << 0;
   static const int capSubscribe = 1 << 1;
   static const int capSettingsPersist = 1 << 2;
   static const int capLocalFixStream = 1 << 3;
+  static const int capChannelAudit = 1 << 4;
 }
 
-/// PairStatus codes (§4.7).
+/// PairStatus codes (§6.1). NO_CHANNEL is the v2.1 AUTO_PAIR all-busy
+/// outcome (manual PAIR never emits it).
 enum PairStatus {
   acked(0),
   timeout(1),
-  rejected(2);
+  rejected(2),
+  noChannel(3);
 
   final int code;
 
   const PairStatus(this.code);
 
-  static PairStatus from(int code) {
+  /// §6 preamble: unknown status values degrade conservatively — a failed
+  /// pair, never a throw. Returns null for values this spec revision does
+  /// not know; the caller treats null as a failed pair.
+  static PairStatus? tryFrom(int code) {
     for (final s in PairStatus.values) {
       if (s.code == code) return s;
     }
-    throw ArgumentError('bad status $code');
+    return null;
   }
 }

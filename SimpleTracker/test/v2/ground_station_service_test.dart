@@ -22,6 +22,16 @@ void main() {
     return fake;
   }
 
+  // RADIO_CONFIG via a service wired to the fake (helper: the tests below
+  // each build their own service, matching the file's one-shot pattern)
+  Future<bool> gsRadioConfig(FakeV2Device fake, int freq, int sf, int bw,
+      int cr, int pwr) async {
+    final gs = GroundStationService(fake, LoggingService());
+    gs.wireTransportEvents();
+    await gs.connect('/dev/fake0');
+    return gs.radioConfig(freq, sf, bw, cr, pwr);
+  }
+
   test('connect drives HELLO, INFO, SUBS_READ in order', () async {
     final fake = await connectedFake();
     final opcodes = fake.sentFrames.map((f) => f[8] & 0xFF).toList();
@@ -69,7 +79,29 @@ void main() {
     expect(fake.sentFrames, isEmpty, reason: 'op must not reach the device');
   });
 
+  test('radioConfig payload layout (spec §4.3, CR-2 listen-only)', () async {
+    final fake = await connectedFake();
+    expect(await gsRadioConfig(fake, 434600000, 10, 3, 1, 22), isTrue);
+    final cfg = fake.sentFrames
+        .lastWhere((f) => (f[8] & 0xFF) == V2Protocol.opRadioConfig);
+    final plen = cfg[6] | (cfg[7] << 8);
+    // LEN covers opcode + args (1 + 5, CRC excluded) — matches the
+    // firmware's len convention (SUBSCRIBE is 6 = 1 + 5)
+    expect(plen, 9);
+    // 434600000 (CH7) LE = 0x19E77840 + sf10 + bw3(62.5 kHz) + cr1 + pwr22
+    // — the §9.1 preset params the listen-only tune carries
+    expect(cfg.sublist(9, 9 + plen - 1),
+        [0x40, 0x78, 0xE7, 0x19, 10, 3, 1, 22]);
+    // signed tx power on the wire: −9 dBm → 0xF7 (frame byte 16:
+    // 8 header + opcode + 4 freq + sf + bw + cr)
+    expect(await gsRadioConfig(fake, 434600000, 10, 3, 1, -9), isTrue);
+    final neg = fake.sentFrames
+        .lastWhere((f) => (f[8] & 0xFF) == V2Protocol.opRadioConfig);
+    expect(neg[16], 0xF7);
+  });
+
   test('discover payload layout: window u16le + max u8', () async {
+
     final fake = await connectedFake();
     fake.onCommand(V2Protocol.opDiscover, const [], const []);
     final gs = GroundStationService(fake, LoggingService());

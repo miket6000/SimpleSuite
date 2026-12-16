@@ -21,7 +21,14 @@ enum TrackerState {
   pairing,
 
   /// Paired and receiving EVT_TELEMETRY / EVT_OFFLINE streams.
-  tracking;
+  tracking,
+
+  /// v2.1 listen-only (CR-2): subscribed flags=0 to a tracker that is
+  /// paired to ANOTHER ground station (EVT_CHANNEL_HIT audit hit). The
+  /// radio is passively tuned to its channel — telemetry streams in, but
+  /// the subscription is strictly receive-only: no AUTO_PAIR, no
+  /// VOLTAGE_REQ, nothing that could interfere with the owning GS.
+  listening;
 
   /// Human-readable label for the status bar (Java parity).
   String get displayName => switch (this) {
@@ -31,5 +38,6 @@ enum TrackerState {
         TrackerState.scanning => 'Scanning…',
         TrackerState.pairing => 'Pairing…',
         TrackerState.tracking => 'Tracking',
+        TrackerState.listening => 'Listening (passive)',
       };
 }

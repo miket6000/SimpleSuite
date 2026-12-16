@@ -5,12 +5,16 @@ import 'package:gps_tracker/logic/v2/v2_protocol.dart';
 import 'package:gps_tracker/services/serial_transport.dart';
 
 /// One scripted command match → response payload (+ optional events).
+/// [argsMatch], when given, restricts the script to frames whose args
+/// (the bytes after the opcode) start with it — lets one opcode have
+/// per-target scripts (e.g. SUBSCRIBE per uid).
 final class Scripted {
   final int opcode;
   final List<int> response;
   final List<List<int>> events;
+  final List<int>? argsMatch;
 
-  const Scripted(this.opcode, this.response, this.events);
+  const Scripted(this.opcode, this.response, this.events, {this.argsMatch});
 }
 
 /// Scripted V2 device for service/provider tests: answers command frames
@@ -27,6 +31,8 @@ final class FakeV2Device implements SerialTransport {
   final _silentOpcodes = <int>{};
   /// Every CMD frame the host sent (opcode byte at [8], args from [9]).
   final sentFrames = <List<int>>[];
+  /// HELLO caps word (default v2.0 build, 0x000B).
+  int caps = 0x0B;
   final _rx = <int>[];
   void Function(List<int> data)? _listener;
   void Function()? _doneListener;
@@ -43,14 +49,15 @@ final class FakeV2Device implements SerialTransport {
   /// Make the fake ignore [opcode] entirely (no response → host timeout).
   void silence(int opcode) => _silentOpcodes.add(opcode);
 
-  /// Script a command: when a CMD with this opcode arrives, reply RSP_OK
-  /// (empty response unless scripted). [events] are queued as EVT frames
-  /// after the RSP frame.
+  /// Script a command: when a CMD with this opcode (and, if given, the
+  /// matching args prefix) arrives, reply RSP_OK (empty response unless
+  /// scripted). [events] are queued as EVT frames after the RSP frame.
   void onCommand(
           int opcode,
           [List<int> response = const [],
-          List<List<int>> events = const []]) =>
-      _scripts.add(Scripted(opcode, response, events));
+          List<List<int>> events = const [],
+          List<int>? argsMatch]) =>
+      _scripts.add(Scripted(opcode, response, events, argsMatch: argsMatch));
 
   /// Deliver everything queued so far to the host listener (one batch).
   void pump() {
@@ -66,8 +73,8 @@ final class FakeV2Device implements SerialTransport {
     for (var i = 0; i < 4; i++) {
       uidB[3 - i] = int.parse(uid.substring(i * 2, i * 2 + 2), radix: 16);
     }
-    // HELLO payload: [fw_major][fw_minor][caps u16][uid u32] (caps 0x000B)
-    _helloPayload = [0x02, 0x00, 0x0B, 0x00, ...uidB];
+    // HELLO payload: [fw_major][fw_minor][caps u16][uid u32] (fw 2.1)
+    _helloPayload = [0x02, 0x01, caps & 0xFF, (caps >> 8) & 0xFF, ...uidB];
   }
 
   // ---- SerialTransport (byte-raw) -------------------------------------------
@@ -81,8 +88,12 @@ final class FakeV2Device implements SerialTransport {
     if (_silentOpcodes.contains(opcode)) return;
     var response = const <int>[];
     var events = const <List<int>>[];
+    final args = data.sublist(9); // bytes after the opcode
     for (final s in _scripts) {
-      if (s.opcode == opcode) {
+      if (s.opcode == opcode &&
+          (s.argsMatch == null ||
+              args.take(s.argsMatch!.length).toList().toString() ==
+                  s.argsMatch.toString())) {
         response = s.response;
         events = s.events;
         break;

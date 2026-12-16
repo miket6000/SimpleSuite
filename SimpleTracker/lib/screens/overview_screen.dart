@@ -398,14 +398,19 @@ class _OverviewScreenState extends State<OverviewScreen> {
                 final isTracked = provider.selectedRemoteUID == device.uid;
                 return _DeviceRow(
                   uid: device.uid,
-                  paired: device.isPaired,
+                  paired: device.isPaired || device.pairedElsewhere,
                   rssi: device.rssi,
-                  channelName: device.channelName,
+                  channelLabel: device.channelLabel,
                   tracked: isTracked,
                   // Java enables Track on every row whenever connected, so
                   // a user can re-subscribe to a different device
-                  // mid-session (G4 blocking finding 4).
+                  // mid-session (G4 blocking finding 4). CR-2: a device
+                  // paired ELSEWHERE gets a Listen affordance (passive
+                  // v2.1 listen-only subscription, provider.listenOnlyUid)
+                  // instead of a pair attempt that could only time out.
                   canTrack: provider.isConnected,
+                  foreign: device.pairedElsewhere,
+                  listenOnly: provider.isListenOnly,
                   onTrack: () => provider.selectRemoteUID(device.uid),
                 );
               }),
@@ -420,24 +425,28 @@ final class _DeviceRow extends StatelessWidget {
   final String uid;
   final bool paired;
   final int rssi;
-  final String? channelName;
+  final String channelLabel;
   final bool tracked;
   final bool canTrack;
+  final bool foreign;
+  final bool listenOnly;
   final VoidCallback onTrack;
 
   const _DeviceRow({
     required this.uid,
     required this.paired,
     required this.rssi,
-    required this.channelName,
+    required this.channelLabel,
     required this.tracked,
     required this.canTrack,
+    required this.foreign,
+    required this.listenOnly,
     required this.onTrack,
   });
 
   @override
   Widget build(BuildContext context) {
-    final meta = channelName ?? 'CH—';
+    final meta = channelLabel;
     return Card(
       color: tracked ? const Color(0xFF1E2B38) : const Color(0xFF161B20),
       margin: const EdgeInsets.symmetric(vertical: 4),
@@ -469,7 +478,12 @@ final class _DeviceRow extends StatelessWidget {
               backgroundColor:
                   tracked ? const Color(0xFF2F7D3F) : null,
             ),
-            child: Text(tracked ? 'Tracking' : 'Track'),
+            // CR-2 listen-only: a paired-elsewhere device is tracked
+            // passively — the wording says so; 'PAIRED' badge + channel
+            // stay honest about whose pair it is.
+            child: Text(tracked
+                ? (listenOnly ? 'Listening' : 'Tracking')
+                : (foreign ? 'Listen' : 'Track')),
           ),
         ]),
       ),

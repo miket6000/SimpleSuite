@@ -97,6 +97,33 @@ final class LocalFixEvent extends V2Event {
   String toString() => 'LocalFix($fix)';
 }
 
+/// v2.1 EVT_CHANNEL_HIT (§6.1). (a) During a sweep: a BUSY channel —
+/// [ch] is the preset channel 1..24, [uid]/[rssi] the strongest heard
+/// signal (uid 0 when only the RSSI threshold fired). (b) Immediately
+/// before EVT_PAIR_STATUS ACKED: [ch] is the CHOSEN channel of the pair.
+final class ChannelHitEvent extends V2Event {
+  final int ch;
+  final String uid;
+  final int rssi;
+  const ChannelHitEvent(this.ch, this.uid, this.rssi);
+
+  @override
+  String toString() => 'ChannelHit(ch: $ch, uid: $uid, rssi: $rssi)';
+}
+
+/// v2.1 EVT_CHANNEL_AUDIT_DONE (§6.1): terminates a standalone
+/// CHANNEL_AUDIT sweep (the pre-pair flow is terminated by
+/// EVT_PAIR_STATUS instead). [freeCh] = the free channel found
+/// (`stop_on_free`: where the sweep stopped; full sweep: the lowest free
+/// channel), 0 = none of CH1..24 is free.
+final class ChannelAuditDoneEvent extends V2Event {
+  final int freeCh;
+  const ChannelAuditDoneEvent(this.freeCh);
+
+  @override
+  String toString() => 'ChannelAuditDone(freeCh: $freeCh)';
+}
+
 String _uid4(List<int> p, int off) =>
     _u32(p, off).toRadixString(16).padLeft(8, '0');
 
@@ -144,6 +171,14 @@ V2Event? parseV2Event(int eventId, List<int> p) {
       case V2Protocol.evtLocalFix:
         if (p.length != 19) return null;
         return LocalFixEvent(GpsPacketCodec.decode(p, 0));
+      // v2.1 §6.1: [ch u8][uid u32][rssi i8] = 6 B after the ev byte
+      case V2Protocol.evtChannelHit:
+        if (p.length != 6) return null;
+        return ChannelHitEvent(p[0] & 0xFF, _uid4(p, 1), _signed8(p[5]));
+      // v2.1 §6.1: [free_ch u8] = 1 B after the ev byte
+      case V2Protocol.evtChannelAuditDone:
+        if (p.length != 1) return null;
+        return ChannelAuditDoneEvent(p[0] & 0xFF);
       default:
         return null;
     }
