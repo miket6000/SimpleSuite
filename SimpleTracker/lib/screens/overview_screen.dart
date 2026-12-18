@@ -363,12 +363,10 @@ class _OverviewScreenState extends State<OverviewScreen> {
             Row(children: [
               Expanded(
                 child: OutlinedButton(
-                  // CR-4 model: you scan when you're connected and NOT
-                  // listening (the scan cycle interleaves CHANNEL_AUDIT
-                  // sweeps to find paired trackers on their channels)
-                  onPressed: provider.isConnected &&
-                          !provider.isListening &&
-                          !provider.isScanning
+                  // CR-4 model: scan when connected and not listening. The
+                  // scan cycle interleaves DISCOVER windows and (cap 4)
+                  // channel-audit sweeps, so "scanning" covers both.
+                  onPressed: provider.isConnected && !provider.isListening
                       ? (provider.isScanning
                           ? provider.stopScan
                           : provider.startScan)

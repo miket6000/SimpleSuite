@@ -129,7 +129,11 @@ class TrackerProvider extends ChangeNotifier {
   TrackerState get state => _state;
   bool get isConnected =>
       _state != TrackerState.disconnected && _state != TrackerState.connecting;
-  bool get isScanning => _state == TrackerState.scanning;
+  /// True while a scan is active (discover window and/or channel-audit
+  /// cycle). Driven by the user's intent so Stop Scan clears it
+  /// immediately even if an in-flight audit is still draining on the
+  /// device (the audit cannot be cancelled; its done-event won't re-arm).
+  bool get isScanning => _discoverActive;
 
   /// CR-4: the unified "listening" notion — the settled state, or the
   /// transient connecting that a tap-to-listen owns (pair watchdog armed:
@@ -535,11 +539,34 @@ class TrackerProvider extends ChangeNotifier {
   // ---------------------------------------------------------------------------
 
   void clearDiscoveredDevices() {
-    // CR-4: Clear Devices detaches fully — the shared stop path
-    // (unsubscribe + radio restore + state reset), then the list clears.
-    unawaited(_stopListeningSession());
-    _discoveredDevices = {};
-    notifyListeners();
+    // Detach an active listen/pair selection (unsubscribes + restores
+    // radio). If a scan is active, stop it too so the cleared list does
+    // not immediately repopulate and the UI doesn't stay "scanning".
+    final needsDetach = _selectedRemoteUID != null ||
+        _state == TrackerState.listening ||
+        _state == TrackerState.connecting;
+    final needsScanStop = _discoverActive || _state == TrackerState.scanning;
+    if (needsScanStop) {
+      // Drop scan intent immediately so the UI/races see a stopped scan
+      // even before the device-side cancel completes.
+      _discoverActive = false;
+    }
+    if (needsDetach || needsScanStop) {
+      unawaited(() async {
+        if (needsScanStop) {
+          await stopScan(); // cancels the device-side window
+        }
+        if (needsDetach) {
+          await _stopListeningSession();
+        }
+        if (_disposed) return;
+        _discoveredDevices = {};
+        notifyListeners();
+      }());
+    } else {
+      _discoveredDevices = {};
+      notifyListeners();
+    }
   }
 
   /// CR-3 follow-up: after Clear Devices (or any detach) the radio must
@@ -570,7 +597,27 @@ class TrackerProvider extends ChangeNotifier {
   }
 
   Future<void> startScan() async {
-    if (!isConnected) {
+    if (_discoverActive || !isConnected || _disposed) return;
+    // Mark intent immediately so the UI shows "Stop Scan" and so a
+    // concurrent startScan() can't double-enter while we wait.
+    _discoverActive = true;
+    // CR-4: an in-flight CHANNEL_AUDIT sweep owns the radio (it cannot be
+    // cancelled from the host). Wait for it to end — it restores the
+    // discovery channel on EVT_CHANNEL_AUDIT_DONE — before broadcasting
+    // DISCOVER onto whatever channel the sweep happens to be tuning.
+    // Bounded: a missing/stuck audit-done must not wedge Start Scan.
+    final auditWaitDeadline = DateTime.now().add(const Duration(seconds: 15));
+    while (_auditInFlight && isConnected && !_disposed && _discoverActive) {
+      if (DateTime.now().isAfter(auditWaitDeadline)) {
+        await _log.warning('CHANNEL_AUDIT still in flight; proceeding');
+        _auditInFlight = false;
+        break;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+    }
+    if (!isConnected || _disposed || !_discoverActive) {
+      _discoverActive = false;
+      if (_state == TrackerState.scanning) _transition(TrackerState.idle);
       return;
     }
     // DISCOVER broadcasts on the discovery channel — leave a passive
@@ -578,7 +625,6 @@ class TrackerProvider extends ChangeNotifier {
     await _detachListenOnly();
     _discoveredDevices = {};
     _transition(TrackerState.scanning);
-    _discoverActive = true;
     await _log.serial('> DISCOVER window=6000');
     if (!await _gs.discover()) {
       await _log.error('DISCOVER rejected');
@@ -592,6 +638,10 @@ class TrackerProvider extends ChangeNotifier {
     if (await _gs.discoverCancel()) {
       await _log.serial('> DISCOVER_CANCEL');
     }
+    // Do not clear _auditInFlight: the device-side sweep cannot be
+    // cancelled and startScan() must wait for it to finish before
+    // touching the radio. The audit-done handler clears it (and won't
+    // re-arm because _discoverActive is now false).
     if (_state == TrackerState.scanning) {
       _transition(TrackerState.idle);
     }
@@ -610,6 +660,9 @@ class TrackerProvider extends ChangeNotifier {
     // unbroken microtask chain that starves timers.
     await Future<void>.delayed(Duration.zero);
     if (!_discoverActive || !isConnected || _disposed) {
+      if (!_discoverActive && _state == TrackerState.scanning) {
+        _transition(TrackerState.idle);
+      }
       return;
     }
     await _log.serial('> DISCOVER window=6000 (rescan)');
@@ -627,6 +680,9 @@ class TrackerProvider extends ChangeNotifier {
     if (!_discoverActive && isConnected) {
       if (await _gs.discoverCancel()) {
         await _log.serial('> DISCOVER_CANCEL');
+      }
+      if (_state == TrackerState.scanning) {
+        _transition(TrackerState.idle);
       }
     }
   }
@@ -712,6 +768,9 @@ class TrackerProvider extends ChangeNotifier {
   /// discovery channel (the listen snapshot, or the settings table for a
   /// pair-path listen) and drop the tracking state.
   Future<void> _stopListeningSession() async {
+    // Stop any active scan: Clear Devices / deselect must not leave a
+    // scan running that blocks the next Start Scan.
+    _discoverActive = false;
     final previous = _selectedRemoteUID;
     if (previous != null && isConnected) {
       // unsubscribe the device-side row BEFORE dropping the local
@@ -727,7 +786,8 @@ class TrackerProvider extends ChangeNotifier {
     _tracker.resetRemoteTracking();
     _clearListenTarget();
     if (_state == TrackerState.listening ||
-        _state == TrackerState.connecting) {
+        _state == TrackerState.connecting ||
+        _state == TrackerState.scanning) {
       _transition(TrackerState.idle);
     }
   }
@@ -755,6 +815,11 @@ class TrackerProvider extends ChangeNotifier {
           await _log.serial('> DISCOVER_CANCEL');
         }
       }
+      // Note: an in-flight CHANNEL_AUDIT sweep cannot be cancelled and may
+      // still own the radio until EVT_CHANNEL_AUDIT_DONE. We don't block
+      // here (tests drive delivery via pumpUntil; a real audit finishes on
+      // its own and the done-handler won't re-arm because _discoverActive
+      // is now false).
       // CR-4 unified model: channel KNOWN (audit hit, or our own pair
       // from this session) -> tune + subscribe flags=0, no pair
       // handshake; channel UNKNOWN -> the AUTO_PAIR handshake runs
