@@ -514,9 +514,43 @@ class TrackerProvider extends ChangeNotifier {
     // a passive listen rides on a row in this list — detach first so the
     // radio returns to the user's channel
     unawaited(_detachListenOnly());
-    _discoveredDevices = {};
+    // Clearing the list must also DETACH the tracked device: the state
+    // machine (and the Start Scan button, disabled during TRACKING) are
+    // otherwise stuck tracking a row that no longer exists. Unsubscribe
+    // the row and put the radio back on the discovery channel (a pair
+    // left it on the preset channel, where the next scan would find
+    // nothing — unpaired trackers only listen there).
+    final selected = _selectedRemoteUID;
+    if (selected != null) {
+      if (isConnected) unawaited(_gs.unsubscribe(selected));
+      unawaited(_restoreDiscoveryRadio());
+    }
     _selectedRemoteUID = null;
+    _cancelPairWatchdog();
+    _tracker.resetRemoteTracking();
+    if (_state == TrackerState.tracking ||
+        _state == TrackerState.listening ||
+        _state == TrackerState.pairing) {
+      _transition(TrackerState.idle);
+    }
+    _discoveredDevices = {};
     notifyListeners();
+  }
+
+  /// CR-3 follow-up: after Clear Devices (or any detach) the radio must
+  /// be back on the discovery channel (the pair left it on the preset
+  /// channel) or the next scan broadcasts where no unpaired tracker
+  /// listens. Restores from the settings table (f/s/b — the discovery
+  /// channel definition, §4.8).
+  Future<void> _restoreDiscoveryRadio() async {
+    if (!isConnected) return;
+    final s = _settings.settings;
+    if (!await _gs.radioConfig(s['f']!.value, s['s']!.value, s['b']!.value,
+        s['c']!.value, s['d']!.value)) {
+      await _log.error('RADIO_CONFIG restore rejected (Clear Devices)');
+    } else {
+      await _log.serial('> RADIO_CONFIG restored the discovery channel');
+    }
   }
 
   void _mergeDevice(String uid, int rssi) {

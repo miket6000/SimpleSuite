@@ -714,4 +714,37 @@ test('v2.1 pair ack without a hit keeps the honest CH— label', () async {
   expect(provider.discoveredDevices[uidB]!.channelLabel, 'CH—');
   provider.dispose();
 });
+test('clear devices detaches tracking: idle + unsubscribe + radio restore',
+    () async {
+  // v2.1 firmware: caps bit 4 + the chosen-channel EVT_CHANNEL_HIT the
+  // real device streams just before PAIR_STATUS
+  final fake = makeFake(caps: 0x1B);
+  final provider = await connectProvider(fake);
+  fake.onCommand(V2Protocol.opDiscover, const [], [
+    evtDiscovered(uidB),
+    evtDiscoveryDone(1),
+  ]);
+  await provider.startScan();
+  await pumpUntil(fake, () async => provider.discoveredDevices.containsKey(uidB));
+  fake.onCommand(V2Protocol.opSubscribe, const [],
+      [evtChannelHit(1, uidB), evtPairStatus(uidB, 0)]);
+  await provider.selectRemoteUID(uidB);
+  await pumpUntil(fake, () async => provider.state == TrackerState.tracking);
+  expect(provider.discoveredDevices[uidB]!.channelLabel, 'CH1');
+
+  provider.clearDiscoveredDevices();
+  await pumpUntil(fake, () async => provider.state == TrackerState.idle);
+  expect(provider.state, TrackerState.idle);
+  expect(provider.selectedRemoteUID, isNull);
+  expect(provider.discoveredDevices, isEmpty);
+
+  // the device-side row is dropped AND the radio goes back to the
+  // discovery channel — otherwise the next scan broadcasts on CH1 where
+  // unpaired trackers never listen
+  final ops = fake.sentFrames.map((f) => f[8] & 0xFF).toList();
+  expect(ops, contains(V2Protocol.opUnsubscribe));
+  expect(ops, contains(V2Protocol.opRadioConfig));
+  provider.dispose();
+});
+
 }

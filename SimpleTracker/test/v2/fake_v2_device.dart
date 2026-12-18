@@ -31,8 +31,9 @@ final class FakeV2Device implements SerialTransport {
   final _silentOpcodes = <int>{};
   /// Every CMD frame the host sent (opcode byte at [8], args from [9]).
   final sentFrames = <List<int>>[];
-  /// HELLO caps word (default v2.0 build, 0x000B).
-  int caps = 0x0B;
+  /// HELLO caps word (default v2.1 build, 0x001B — CR-2's
+  /// CAP_CHANNEL_AUDIT is advertised; tests wanting v2.0 semantics set 0x0B).
+  int caps = 0x1B;
   final _rx = <int>[];
   void Function(List<int> data)? _listener;
   void Function()? _doneListener;
