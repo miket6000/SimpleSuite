@@ -3,6 +3,12 @@ import 'package:provider/provider.dart';
 import '../providers/tracker_provider.dart';
 import '../widgets/live_map_widget.dart';
 import '../widgets/location_qr_widget.dart';
+import '../widgets/map/last_gnss_lock_store.dart';
+
+// Session-level last-lock memory: instantly available across tab swipes
+// (MapScreen recreation); the disk record feeds the app's first open.
+({double latitude, double longitude})? _sessionLastGnssLock;
+bool _sessionLockLoaded = false;
 
 class MapScreen extends StatefulWidget {
   const MapScreen({super.key});
@@ -13,8 +19,56 @@ class MapScreen extends StatefulWidget {
 
 class MapScreenState extends State<MapScreen>
     with AutomaticKeepAliveClientMixin {
+  final LastGnssLockStore _lockStore = LastGnssLockStore();
+
   @override
   bool get wantKeepAlive => true;
+
+  TrackerProvider? _provider;
+  ({double latitude, double longitude})? _lastLock = _sessionLastGnssLock;
+  bool _lockLoaded = _sessionLockLoaded;
+  // Throttle disk writes: only persist when the position moved ~10 m
+  // (1e-4 deg), sparing the flash from per-telemetry-tick writes.
+  ({double latitude, double longitude})? _lastWritten;
+
+  @override
+  void initState() {
+    super.initState();
+    _provider = context.read<TrackerProvider>();
+    _provider!.addListener(_onTelemetry);
+    if (!_lockLoaded) {
+      _lockStore.load().then((record) {
+        if (!mounted) return;
+        setState(() {
+          _sessionLastGnssLock = record;
+          _sessionLockLoaded = true;
+          _lastLock = record;
+          _lockLoaded = true;
+        });
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _provider?.removeListener(_onTelemetry);
+    super.dispose();
+  }
+
+  void _onTelemetry() {
+    final telemetry = _provider?.telemetry;
+    final lock = lockPositionFrom(telemetry?.remoteFix, telemetry?.localFix);
+    if (lock == null) return;
+    _lastLock = lock;
+    _sessionLastGnssLock = lock;
+    final last = _lastWritten;
+    if (last == null ||
+        (lock.latitude - last.latitude).abs() > 1e-4 ||
+        (lock.longitude - last.longitude).abs() > 1e-4) {
+      _lastWritten = lock;
+      _lockStore.save(lock.latitude, lock.longitude);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -23,6 +77,11 @@ class MapScreenState extends State<MapScreen>
     final telemetry = provider.telemetry;
     final remoteFix = telemetry?.remoteFix;
     final localFix = telemetry?.localFix;
+
+    // While the persisted lock record loads (first map open only) show
+    // nothing — building the map before the record arrives would centre it
+    // on the default field and stay there (initialCenter applies once).
+    if (!_lockLoaded) return const SizedBox.shrink();
 
     return Scaffold(
       // Edge-to-edge map: no SafeArea or outer padding, the map fills the
@@ -41,6 +100,7 @@ class MapScreenState extends State<MapScreen>
             localLabel: 'Ground Station',
             trackerRssi: telemetry?.rssi,
             trackerVerticalVelocity: telemetry?.verticalVelocity,
+            lastGnssLock: _lastLock,
           ),
         );
         // Java MapView parity: a right-side "Tracking Link" QR panel

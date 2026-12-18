@@ -8,10 +8,11 @@ import 'package:latlong2/latlong.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'map/bearing_overlay.dart';
+import 'map/info_overlay.dart';
+import 'map/last_gnss_lock_store.dart';
 import 'map/map_center_buttons.dart';
 import 'map/map_layer_selector.dart';
 import 'map/map_marker.dart';
-import 'map/info_overlay.dart';
 
 enum MapLayer {
   satellite('Satellite',
@@ -48,6 +49,11 @@ class LiveMapWidget extends StatefulWidget {
   /// and the network). Always null in production.
   final TileProvider? tileProviderOverride;
 
+  /// Last recorded GNSS-lock position (this or a previous run). Used as the
+  /// map's fallback view when no live fix exists; null falls back to the
+  /// NZRA launch field.
+  final ({double latitude, double longitude})? lastGnssLock;
+
   const LiveMapWidget({
     super.key,
     required this.latitude,
@@ -61,6 +67,7 @@ class LiveMapWidget extends StatefulWidget {
     this.trackerRssi,
     this.trackerVerticalVelocity,
     this.tileProviderOverride,
+    this.lastGnssLock,
   });
 
   @override
@@ -124,21 +131,22 @@ class _LiveMapWidgetState extends State<LiveMapWidget> {
     final hasLocal =
         widget.localLatitude != null && widget.localLongitude != null;
 
-    if (!hasRemote && !hasLocal) {
-      return Container(
-        color: Colors.grey[200],
-        child: const Center(
-          child: Text('No position available'),
-        ),
-      );
-    }
-
-    // Determine map center: prefer local position, fall back to remote
+    // No live fix: fall back to the last recorded GNSS lock (this or a
+    // previous run), or the NZRA launch field if there is no record. The
+    // map still renders (offline tiles cover the fallback areas) with a
+    // small notice; when a fix arrives, the one-shot auto-center below
+    // takes the camera to it.
+    final bool noLiveFix = !hasRemote && !hasLocal;
     final LatLng mapCenter;
     if (hasLocal) {
       mapCenter = LatLng(widget.localLatitude!, widget.localLongitude!);
-    } else {
+    } else if (hasRemote) {
       mapCenter = LatLng(widget.latitude!, widget.longitude!);
+    } else {
+      final record = widget.lastGnssLock;
+      mapCenter = record != null
+          ? LatLng(record.latitude, record.longitude)
+          : LatLng(nzraLaunchField.latitude, nzraLaunchField.longitude);
     }
 
     // Build markers — ground station first (behind), remote tracker last (on top)
@@ -221,6 +229,43 @@ class _LiveMapWidgetState extends State<LiveMapWidget> {
             localPosition: localPosition,
             mapController: _mapController,
           ),
+          if (noLiveFix)
+            Positioned(
+              key: const ValueKey('map-no-fix-notice'),
+              top: 8,
+              left: 0,
+              right: 0,
+              child: Center(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 56),
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.55),
+                      borderRadius: BorderRadius.circular(8),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.2),
+                          blurRadius: 4,
+                        ),
+                      ],
+                    ),
+                    child: Text(
+                      widget.lastGnssLock != null
+                          ? 'No live position — showing last GNSS lock'
+                          : 'No position on record — NZ Rocketry Association field',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: Colors.white70,
+                        fontStyle: FontStyle.italic,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
           if (hasRemote && hasLocal)
             Positioned(
               key: const ValueKey('bearing-overlay'),
