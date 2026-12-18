@@ -78,6 +78,7 @@ class _OverviewScreenState extends State<OverviewScreen> {
       state: provider.state,
       groundStationUid: provider.groundStationUid,
       selectedRemoteUid: provider.selectedRemoteUID,
+      selectedRemoteLabel: provider.displayNameFor(provider.selectedRemoteUID),
     );
 
     final sidebar = _buildSidebar(context, provider);
@@ -397,7 +398,8 @@ class _OverviewScreenState extends State<OverviewScreen> {
                 final device = entry.value;
                 final isListened = provider.selectedRemoteUID == device.uid;
                 return _DeviceRow(
-                  uid: device.uid,
+                  displayName:
+                      provider.displayNameFor(device.uid) ?? device.uid,
                   rssi: device.rssi,
                   channelLabel: device.channelLabel,
                   listened: isListened,
@@ -410,6 +412,8 @@ class _OverviewScreenState extends State<OverviewScreen> {
                   canListen: provider.isConnected,
                   onStop: () => provider.selectRemoteUID(null),
                   onListen: () => provider.selectRemoteUID(device.uid),
+                  onLongPress: (details) => _showTrackerMenu(
+                      context, device.uid, details.globalPosition),
                 );
               }),
           ],
@@ -417,10 +421,94 @@ class _OverviewScreenState extends State<OverviewScreen> {
       ),
     );
   }
+
+  /// Long-press entry point for per-tracker actions. Rename is the first
+  /// entry; further actions go in [_TrackerAction] and the items below.
+  Future<void> _showTrackerMenu(
+    BuildContext context,
+    String uid,
+    Offset position,
+  ) async {
+    final action = await showMenu<_TrackerAction>(
+      context: context,
+      position: RelativeRect.fromLTRB(
+        position.dx,
+        position.dy,
+        position.dx,
+        position.dy,
+      ),
+      items: const [
+        PopupMenuItem<_TrackerAction>(
+          value: _TrackerAction.rename,
+          child: Row(children: [
+            Icon(Icons.edit_outlined, size: 18),
+            SizedBox(width: 8),
+            Text('Rename'),
+          ]),
+        ),
+      ],
+    );
+    if (action != _TrackerAction.rename || !mounted) return;
+    await _promptRename(uid);
+  }
+
+  Future<void> _promptRename(String uid) async {
+    final provider = Provider.of<TrackerProvider>(context, listen: false);
+    final controller =
+        TextEditingController(text: provider.trackerNameFor(uid) ?? '');
+    try {
+      final name = await showDialog<String>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Rename tracker'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('UID $uid',
+                  style:
+                      const TextStyle(fontSize: 12, color: Colors.white54)),
+              const SizedBox(height: 12),
+              TextField(
+                controller: controller,
+                autofocus: true,
+                maxLength: 40,
+                decoration: const InputDecoration(
+                  labelText: 'Name',
+                  hintText: 'Leave empty to use the UID',
+                  border: OutlineInputBorder(),
+                ),
+                onSubmitted: (value) => Navigator.of(dialogContext).pop(value),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('Cancel'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(controller.text),
+              child: const Text('Save'),
+            ),
+          ],
+        ),
+      );
+      if (name == null) return;
+      await provider.setTrackerName(uid, name);
+    } finally {
+      controller.dispose();
+    }
+  }
 }
 
+/// Actions offered by the tracker row's long-press menu. Append new ones
+/// here and to the menu items in [_OverviewScreenState._showTrackerMenu].
+enum _TrackerAction { rename }
+
 final class _DeviceRow extends StatelessWidget {
-  final String uid;
+  /// Assigned name when one exists, otherwise the uid.
+  final String displayName;
   final int rssi;
   final String channelLabel;
 
@@ -433,9 +521,10 @@ final class _DeviceRow extends StatelessWidget {
   final bool canListen;
   final VoidCallback onStop;
   final VoidCallback onListen;
+  final void Function(LongPressStartDetails details) onLongPress;
 
   const _DeviceRow({
-    required this.uid,
+    required this.displayName,
     required this.rssi,
     required this.channelLabel,
     required this.listened,
@@ -443,41 +532,46 @@ final class _DeviceRow extends StatelessWidget {
     required this.canListen,
     required this.onStop,
     required this.onListen,
+    required this.onLongPress,
   });
 
   @override
   Widget build(BuildContext context) {
-    return Card(
-      color: listened ? const Color(0xFF1E2B38) : const Color(0xFF161B20),
-      margin: const EdgeInsets.symmetric(vertical: 4),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        child: Row(children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(uid, style: const TextStyle(fontWeight: FontWeight.bold)),
-                Text(
-                    listened
-                        ? 'listening · $channelLabel · RSSI $rssi dBm'
-                        : '$channelLabel · RSSI $rssi dBm',
-                    style:
-                        const TextStyle(fontSize: 12, color: Colors.white54)),
-              ],
+    return GestureDetector(
+      onLongPressStart: onLongPress,
+      child: Card(
+        color: listened ? const Color(0xFF1E2B38) : const Color(0xFF161B20),
+        margin: const EdgeInsets.symmetric(vertical: 4),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          child: Row(children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(displayName,
+                      style: const TextStyle(fontWeight: FontWeight.bold)),
+                  Text(
+                      listened
+                          ? 'listening · $channelLabel · RSSI $rssi dBm'
+                          : '$channelLabel · RSSI $rssi dBm',
+                      style: const TextStyle(
+                          fontSize: 12, color: Colors.white54)),
+                ],
+              ),
             ),
-          ),
-          ElevatedButton(
-            // CR-4: one action per row. While connecting (the invisible
-            // pair / audit sweep) the button is disabled and says so.
-            onPressed: connecting ? null : (listened ? onStop : onListen),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: listened ? const Color(0xFF2F7D3F) : null,
+            ElevatedButton(
+              // CR-4: one action per row. While connecting (the invisible
+              // pair / audit sweep) the button is disabled and says so.
+              onPressed: connecting ? null : (listened ? onStop : onListen),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: listened ? const Color(0xFF2F7D3F) : null,
+              ),
+              child: Text(
+                  listened ? 'Stop' : (connecting ? 'Connecting…' : 'Listen')),
             ),
-            child: Text(
-                listened ? 'Stop' : (connecting ? 'Connecting…' : 'Listen')),
-          ),
-        ]),
+          ]),
+        ),
       ),
     );
   }

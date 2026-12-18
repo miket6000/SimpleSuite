@@ -15,6 +15,10 @@ final class TileSnapshot {
   final String? groundStationUid;
   final String? selectedRemoteUid;
 
+  /// Friendly label for the selected tracker (its assigned name, else the
+  /// uid). Preferred by the Remote UID tile when a name exists.
+  final String? selectedRemoteLabel;
+
   const TileSnapshot({
     required this.connected,
     required this.telemetry,
@@ -24,6 +28,7 @@ final class TileSnapshot {
     required this.state,
     required this.groundStationUid,
     required this.selectedRemoteUid,
+    this.selectedRemoteLabel,
   });
 
   /// Java TileContext.hasRemoteFix(): connected && fix located && the fix
@@ -178,7 +183,7 @@ final class TileCatalog {
       c.groundStationUid ?? _noData;
 
   static String? _updateRemoteUid(TileSnapshot c) =>
-      c.selectedRemoteUid ?? _noData;
+      c.selectedRemoteLabel ?? c.selectedRemoteUid ?? _noData;
 
   static String? _updateLocalFix(TileSnapshot c) {
     final fix = c.telemetry?.localFix;

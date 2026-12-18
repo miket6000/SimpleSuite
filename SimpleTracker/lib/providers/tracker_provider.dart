@@ -16,6 +16,7 @@ import '../services/logging_service.dart';
 import '../services/serial_transport.dart';
 import '../services/settings_service.dart';
 import 'listen_target_store.dart';
+import 'tracker_name_store.dart';
 
 /// Central application state machine (Java `TrackerProvider` parity):
 /// owns the [TrackerState], delegates all serial work to the V2
@@ -47,6 +48,10 @@ class TrackerProvider extends ChangeNotifier {
   late final V2SettingsService _settings;
   final TelemetryTracker _tracker = TelemetryTracker();
   final ListenTargetStore _listenTarget = ListenTargetStore();
+  final TrackerNameStore _trackerNameStore;
+  final Map<String, String> _trackerNames = {};
+  Future<void>? _trackerNamesLoad;
+  Future<void> _nameMutationTail = Future<void>.value();
 
   // State
   TrackerState _state = TrackerState.disconnected;
@@ -98,8 +103,9 @@ class TrackerProvider extends ChangeNotifier {
   @visibleForTesting
   Duration? pairBudgetOverride;
 
-  TrackerProvider({SerialTransport? transport})
-      : _log = LoggingService() {
+  TrackerProvider({SerialTransport? transport, TrackerNameStore? trackerNameStore})
+      : _log = LoggingService(),
+        _trackerNameStore = trackerNameStore ?? TrackerNameStore() {
     _gs = GroundStationService(transport ?? PlatformSerialTransport(), _log);
     _gs.wireTransportEvents();
     _settings = V2SettingsService(_gs, _log);
@@ -117,6 +123,11 @@ class TrackerProvider extends ChangeNotifier {
       }
       if (!_disposed) notifyListeners();
     }());
+
+    // Names are app-local labels: load best-effort and repaint once they
+    // arrive. Until then the UI falls back to the raw uid. Keep the future
+    // so a rename queues behind the load instead of racing it.
+    _trackerNamesLoad = _loadTrackerNames();
 
     _startPortScanner();
     _startUiRefreshTimer();
@@ -162,6 +173,17 @@ class TrackerProvider extends ChangeNotifier {
   Map<String, DiscoveredDevice> get discoveredDevices =>
       Map.unmodifiable(_discoveredDevices);
   String? get selectedRemoteUID => _selectedRemoteUID;
+
+  /// The user-assigned name for [uid], or null when it has no name.
+  String? trackerNameFor(String? uid) =>
+      uid == null ? null : _trackerNames[uid];
+
+  /// What the UI shows for a tracker: its assigned name, else its uid.
+  /// Null only when there is no tracker to label.
+  String? displayNameFor(String? uid) {
+    if (uid == null || uid.isEmpty) return null;
+    return _trackerNames[uid] ?? uid;
+  }
 
   TelemetryModel? get telemetry => _tracker.telemetry;
   bool get remotePacketHasFix => _tracker.lastPacketHadFix;
@@ -936,6 +958,45 @@ class TrackerProvider extends ChangeNotifier {
   // (The voltage-request path was REMOVED in CR-3: battery voltage rides
   // every TELEMETRY_COMPACT frame on air and arrives as EVT_VOLTAGE —
   // ~1 Hz instead of the old 30 s poll; no request traffic exists.)
+
+  // ---------------------------------------------------------------------------
+  // Tracker names (app-local labels; the uid is never changed)
+  // ---------------------------------------------------------------------------
+
+  Future<void> _loadTrackerNames() async {
+    final names = await _trackerNameStore.load();
+    if (_disposed) return;
+    _trackerNames
+      ..clear()
+      ..addAll(names);
+    if (names.isNotEmpty) notifyListeners();
+  }
+
+  /// Name or rename a tracker. An empty [name] clears the label so the
+  /// row/marker falls back to the uid again.
+  ///
+  /// Serialised through [_nameMutationTail] and queued behind the startup
+  /// load: a load finishing mid-rename must not discard names for other
+  /// trackers, and overlapping saves must not interleave.
+  Future<void> setTrackerName(String uid, String name) {
+    final next = _nameMutationTail.then((_) => _applyTrackerName(uid, name));
+    _nameMutationTail = next.catchError((_) {});
+    return next;
+  }
+
+  Future<void> _applyTrackerName(String uid, String name) async {
+    if (uid.isEmpty) return;
+    await _trackerNamesLoad;
+    if (_disposed) return;
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) {
+      _trackerNames.remove(uid);
+    } else {
+      _trackerNames[uid] = trimmed;
+    }
+    notifyListeners();
+    await _trackerNameStore.save(Map<String, String>.from(_trackerNames));
+  }
 
   // ---------------------------------------------------------------------------
   // Misc

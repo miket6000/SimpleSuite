@@ -101,7 +101,7 @@ class MapScreenState extends State<MapScreen>
             latitude: liveRemoteFix?.latitude,
             longitude: liveRemoteFix?.longitude,
             trackerAltitude: liveRemoteFix?.altitude,
-            trackerLabel: provider.selectedRemoteUID,
+            trackerLabel: provider.displayNameFor(provider.selectedRemoteUID),
             localLatitude: localFix?.latitude,
             localLongitude: localFix?.longitude,
             localAltitude: localFix?.altitude,
