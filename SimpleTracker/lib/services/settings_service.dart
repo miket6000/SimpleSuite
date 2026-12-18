@@ -105,18 +105,6 @@ class V2SettingsService {
     return allOk;
   }
 
-  /// Apply a channel preset to the local settings model.
-  void applyChannelPreset(ChannelPreset preset) {
-    final f = _settings['f'];
-    final s = _settings['s'];
-    final b = _settings['b'];
-    final c = _settings['c'];
-    if (f != null) f.value = preset.config.frequencyHz;
-    if (s != null) s.value = preset.config.spreadingFactor;
-    if (b != null) b.value = preset.config.bandwidth;
-    if (c != null) c.value = preset.codingRate;
-  }
-
   static Map<String, Setting> _createDefaults() {
     final m = <String, Setting>{};
     m['f'] = Setting(

@@ -938,15 +938,8 @@ class TrackerProvider extends ChangeNotifier {
   // ~1 Hz instead of the old 30 s poll; no request traffic exists.)
 
   // ---------------------------------------------------------------------------
-  // Settings / misc
+  // Misc
   // ---------------------------------------------------------------------------
-
-  Future<bool> uploadSettings() => _settings.uploadToDevice();
-
-  void applyChannelPreset(ChannelPreset preset) {
-    _settings.applyChannelPreset(preset);
-    notifyListeners();
-  }
 
   void selectPort(String? port) {
     _selectedPort = port;

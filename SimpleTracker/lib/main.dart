@@ -7,7 +7,6 @@ import 'screens/map_screen.dart';
 import 'package:provider/provider.dart';
 import 'providers/tracker_provider.dart';
 import 'ui/edit_mode.dart';
-import 'screens/settings_screen.dart';
 import 'screens/terminal_screen.dart';
 
 void main() {
@@ -43,7 +42,9 @@ class SimpleTrackerApp extends StatelessWidget {
       theme: ThemeData.dark(),
       debugShowCheckedModeBanner: false,
       home: DefaultTabController(
-        length: 4, // Overview | Map | Settings | Serial (channel scan removed for V2, D1)
+        // Settings was defunct and removed: Overview | Map | Serial.
+        // (The separate channel-scan tab was dropped for V2, D1.)
+        length: 3,
         child: MyHomePage(),
       ),
     );
@@ -82,7 +83,6 @@ class MyHomePageState extends State<MyHomePage> {
           children: [
             OverviewScreen(),
             MapScreen(),
-            SettingPage(),
             TerminalScreen(),
           ],
         ),
@@ -93,7 +93,6 @@ class MyHomePageState extends State<MyHomePage> {
           Tab(icon: Icon(Icons.map), text: "Map"),
           // Channel scan removed for V2 (D1): the Overview discovery
           // scan replaces it (Java reference parity).
-          Tab(icon: Icon(Icons.settings), text: "Settings"),
           Tab(icon: Icon(Icons.text_fields_rounded), text: "Serial"),
         ],
       ),
