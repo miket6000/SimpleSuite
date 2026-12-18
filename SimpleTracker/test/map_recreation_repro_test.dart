@@ -1,9 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
-// Tile (the per-tile render widget) isn't exported by flutter_map's public
-// API; import it directly to inspect tile visibility.
-import 'package:flutter_map/src/layer/tile_layer/tile.dart';
 import 'package:gps_tracker/widgets/live_map_widget.dart';
 
 import 'map_test_helpers.dart';
@@ -40,7 +36,7 @@ void main() {
   testWidgets('fresh: all tiles render', (tester) async {
     _setView(tester);
     await tester.pumpWidget(
-        MaterialApp(home: Scaffold(body: _widget(latitude: 0))));
+        MaterialApp(home: Scaffold(body: _widget(latitude: -37.0))));
     await settleMap(tester);
 
     final (loaded, total) = tileStats(tester);
@@ -63,7 +59,7 @@ void main() {
 
     // Fix arrives: the map subtree stays, camera auto-centres to the fix.
     await tester.pumpWidget(
-      MaterialApp(home: Scaffold(body: _widget(latitude: 0))),
+      MaterialApp(home: Scaffold(body: _widget(latitude: -37.0))),
     );
     await settleMap(tester);
 
@@ -75,7 +71,7 @@ void main() {
   testWidgets('full remount (fresh State): tiles render', (tester) async {
     _setView(tester);
     await tester.pumpWidget(
-        MaterialApp(home: Scaffold(body: _widget(latitude: 0))));
+        MaterialApp(home: Scaffold(body: _widget(latitude: -37.0))));
     await settleMap(tester);
     final (l0, t0) = tileStats(tester);
     expect(l0, t0);
@@ -85,7 +81,7 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await settleMap(tester);
     await tester.pumpWidget(
-        MaterialApp(home: Scaffold(body: _widget(latitude: 0))));
+        MaterialApp(home: Scaffold(body: _widget(latitude: -37.0))));
     await settleMap(tester);
 
     final (loaded, total) = tileStats(tester);
@@ -100,7 +96,7 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
-          body: _widget(latitude: 0, provider: FlakyTileProvider()),
+          body: _widget(latitude: -37.0, provider: FlakyTileProvider()),
         ),
       ),
     );

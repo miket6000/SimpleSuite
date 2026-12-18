@@ -27,13 +27,9 @@ final class TileSnapshot {
   });
 
   /// Java TileContext.hasRemoteFix(): connected && fix located && the fix
-  /// reports a positive fix quality.
-  bool get hasRemoteFix =>
-      connected &&
-      remoteFix != null &&
-      remoteFix!.hasFix == true &&
-      remoteFix!.latitude != null &&
-      remoteFix!.longitude != null;
+  /// reports a positive fix quality. A zeroed (0,0) "no lock yet" fix does
+  /// not count as located ([GpsFix.hasValidPosition]).
+  bool get hasRemoteFix => connected && remoteFix?.hasValidPosition == true;
 
   /// Derived connection state (a connected snapshot is IDLE or beyond).
   bool get isConnected => connected;

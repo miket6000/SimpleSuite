@@ -22,8 +22,10 @@ const ({double latitude, double longitude}) nzraLaunchField = (
     if (fix?.hasFix != true) return null;
     final lat = fix!.latitude;
     final lon = fix.longitude;
-    if (lat == null || lon == null) return null;
-    return (latitude: lat, longitude: lon);
+    // A lock bit without real coordinates is the connected-but-unlocked
+    // case: never record (0,0) as the last GNSS lock.
+    if (!isValidMapPosition(lat, lon)) return null;
+    return (latitude: lat!, longitude: lon!);
   }
 
   return of(remoteFix) ?? of(localFix);

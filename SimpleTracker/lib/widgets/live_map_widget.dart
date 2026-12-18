@@ -7,6 +7,7 @@ import 'package:http_cache_file_store/http_cache_file_store.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../models/gps_fix.dart';
 import 'map/bearing_overlay.dart';
 import 'map/info_overlay.dart';
 import 'map/last_gnss_lock_store.dart';
@@ -99,12 +100,19 @@ class _LiveMapWidgetState extends State<LiveMapWidget> {
   void didUpdateWidget(covariant LiveMapWidget oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!_autoCentered) {
-      final lat = widget.localLatitude ?? widget.latitude;
-      final lon = widget.localLongitude ?? widget.longitude;
-      if (lat != null && lon != null) {
+      // Prefer the ground station, as before — but a fix with non-null yet
+      // invalid coordinates (0,0 before the first lock) must not hijack the
+      // camera. Wait for a real position instead.
+      final LatLng? center =
+          isValidMapPosition(widget.localLatitude, widget.localLongitude)
+              ? LatLng(widget.localLatitude!, widget.localLongitude!)
+              : isValidMapPosition(widget.latitude, widget.longitude)
+                  ? LatLng(widget.latitude!, widget.longitude!)
+                  : null;
+      if (center != null) {
         _autoCentered = true;
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          _mapController.move(LatLng(lat, lon), 16);
+          _mapController.move(center, 16);
         });
       }
     }
@@ -127,15 +135,18 @@ class _LiveMapWidgetState extends State<LiveMapWidget> {
 
   @override
   Widget build(BuildContext context) {
-    final hasRemote = widget.latitude != null && widget.longitude != null;
+    // A connected-but-unlocked tracker still reports non-null lat/lon (0,0
+    // from the zeroed GpsPacket_t). Only real coordinates count as a live
+    // fix; otherwise the fallback below would be skipped and the map would
+    // centre on grey ocean tiles until the first genuine lock.
+    final hasRemote = isValidMapPosition(widget.latitude, widget.longitude);
     final hasLocal =
-        widget.localLatitude != null && widget.localLongitude != null;
+        isValidMapPosition(widget.localLatitude, widget.localLongitude);
 
     // No live fix: fall back to the last recorded GNSS lock (this or a
-    // previous run), or the NZRA launch field if there is no record. The
-    // map still renders (offline tiles cover the fallback areas) with a
-    // small notice; when a fix arrives, the one-shot auto-center below
-    // takes the camera to it.
+    // previous run), or the NZRA launch field if there is no record. A grey
+    // pin marks that view; when a fix arrives the pin vanishes and the
+    // one-shot auto-center below takes the camera to the live position.
     final bool noLiveFix = !hasRemote && !hasLocal;
     final LatLng mapCenter;
     if (hasLocal) {
@@ -163,12 +174,22 @@ class _LiveMapWidgetState extends State<LiveMapWidget> {
           color: Colors.red,
           label: widget.trackerLabel,
         ),
+      // No live fix: a grey pin marks the fallback view (last GNSS lock or
+      // the NZRA field). It is replaced by the live pins as soon as a real
+      // fix arrives.
+      if (noLiveFix)
+        MapMarker.build(
+          point: mapCenter,
+          color: Colors.grey,
+          label: widget.lastGnssLock != null ? 'Last GNSS lock' : 'NZRA Field',
+        ),
     ];
 
     final LatLng? remotePosition =
         hasRemote ? LatLng(widget.latitude!, widget.longitude!) : null;
     final LatLng? localPosition =
         hasLocal ? LatLng(widget.localLatitude!, widget.localLongitude!) : null;
+    final LatLng? stalePosition = noLiveFix ? mapCenter : null;
 
     // Format vertical velocity
     String vsValue;
@@ -227,45 +248,9 @@ class _LiveMapWidgetState extends State<LiveMapWidget> {
             key: const ValueKey('map-center-buttons'),
             remotePosition: remotePosition,
             localPosition: localPosition,
+            stalePosition: stalePosition,
             mapController: _mapController,
           ),
-          if (noLiveFix)
-            Positioned(
-              key: const ValueKey('map-no-fix-notice'),
-              top: 8,
-              left: 0,
-              right: 0,
-              child: Center(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 56),
-                  child: Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                    decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.55),
-                      borderRadius: BorderRadius.circular(8),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.2),
-                          blurRadius: 4,
-                        ),
-                      ],
-                    ),
-                    child: Text(
-                      widget.lastGnssLock != null
-                          ? 'No live position — showing last GNSS lock'
-                          : 'No position on record — NZ Rocketry Association field',
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        fontSize: 12,
-                        color: Colors.white70,
-                        fontStyle: FontStyle.italic,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
           if (hasRemote && hasLocal)
             Positioned(
               key: const ValueKey('bearing-overlay'),

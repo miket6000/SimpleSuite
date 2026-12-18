@@ -3,16 +3,19 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 
 /// Floating action buttons for centering the map on the remote tracker
-/// and/or the local ground station.
+/// and/or the local ground station. With no live fix, [stalePosition] is the
+/// fallback view (last GNSS lock / NZRA field) and gets a grey jump button.
 class MapCenterButtons extends StatelessWidget {
   final LatLng? remotePosition;
   final LatLng? localPosition;
+  final LatLng? stalePosition;
   final MapController mapController;
 
   const MapCenterButtons({
     super.key,
     this.remotePosition,
     this.localPosition,
+    this.stalePosition,
     required this.mapController,
   });
 
@@ -44,6 +47,21 @@ class MapCenterButtons extends StatelessWidget {
                 mapController.move(localPosition!, mapController.camera.zoom);
               },
               backgroundColor: Colors.blue,
+              child:
+                  const Icon(Icons.location_on, color: Colors.white, size: 20),
+            ),
+          ),
+        // Center on the stale fallback pin (same slot as the tracker's
+        // button — only one of them is ever present).
+        if (stalePosition != null)
+          Positioned(
+            bottom: 16,
+            left: 16,
+            child: FloatingActionButton.small(
+              onPressed: () {
+                mapController.move(stalePosition!, mapController.camera.zoom);
+              },
+              backgroundColor: Colors.grey,
               child:
                   const Icon(Icons.location_on, color: Colors.white, size: 20),
             ),

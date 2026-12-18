@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../models/gps_fix.dart';
 import '../providers/tracker_provider.dart';
 import '../widgets/live_map_widget.dart';
 import '../widgets/location_qr_widget.dart';
@@ -76,6 +77,13 @@ class MapScreenState extends State<MapScreen>
     final provider = Provider.of<TrackerProvider>(context);
     final telemetry = provider.telemetry;
     final remoteFix = telemetry?.remoteFix;
+    // A tracker that is connected but has not locked yet still reports a
+    // fix object, with zeroed lat/lon. Don't hand that to the map or the
+    // tracking QR as if it were a live position.
+    final liveRemoteFix =
+        isValidMapPosition(remoteFix?.latitude, remoteFix?.longitude)
+            ? remoteFix
+            : null;
     final localFix = telemetry?.localFix;
 
     // While the persisted lock record loads (first map open only) show
@@ -90,9 +98,9 @@ class MapScreenState extends State<MapScreen>
         final wide = constraints.maxWidth >= 700;
         final map = Expanded(
           child: LiveMapWidget(
-            latitude: remoteFix?.latitude,
-            longitude: remoteFix?.longitude,
-            trackerAltitude: remoteFix?.altitude,
+            latitude: liveRemoteFix?.latitude,
+            longitude: liveRemoteFix?.longitude,
+            trackerAltitude: liveRemoteFix?.altitude,
             trackerLabel: provider.selectedRemoteUID,
             localLatitude: localFix?.latitude,
             localLongitude: localFix?.longitude,
@@ -118,8 +126,8 @@ class MapScreenState extends State<MapScreen>
                       style: TextStyle(fontWeight: FontWeight.bold)),
                   const SizedBox(height: 8),
                   LocationQrWidget(
-                    latitude: remoteFix?.latitude,
-                    longitude: remoteFix?.longitude,
+                    latitude: liveRemoteFix?.latitude,
+                    longitude: liveRemoteFix?.longitude,
                   ),
                   const SizedBox(height: 4),
                   const Text(
