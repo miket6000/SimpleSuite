@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'tile_catalog.dart';
+import 'menu_sheet.dart';
 import 'tile_drag_recognizer.dart';
 import 'tile_layout.dart';
 
@@ -502,34 +503,18 @@ class _TileGridViewState extends State<TileGridView> {
   /// reports it to the owner, which persists it per tile key.
   Future<void> _showUnitMenu(TilePlacement tp, TileCatalog spec) async {
     final current = widget.unitIdOf?.call(tp.key);
-    final chosen = await showModalBottomSheet<String>(
+    final chosen = await showMenuSheet<String>(
       context: context,
-      builder: (sheet) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-              child: Text('${spec.title} — units',
-                  style: Theme.of(sheet).textTheme.titleMedium),
-            ),
-            for (final u in spec.units)
-              ListTile(
-                leading: Icon(u.id == current
-                    ? Icons.radio_button_checked
-                    : Icons.radio_button_off),
-                title: Text(u.label),
-                trailing: Text(u.symbol,
-                    style: Theme.of(sheet)
-                        .textTheme
-                        .bodyMedium
-                        ?.copyWith(color: Colors.white60)),
-                onTap: () => Navigator.pop(sheet, u.id),
-              ),
-            const SizedBox(height: 8),
-          ],
-        ),
-      ),
+      title: '${spec.title} — units',
+      items: [
+        for (final u in spec.units)
+          MenuSheetItem<String>(
+            u.id,
+            u.label,
+            selected: u.id == current,
+            trailing: u.symbol,
+          ),
+      ],
     );
     if (chosen != null && chosen != current) {
       widget.onUnitChanged?.call(tp.key, chosen);

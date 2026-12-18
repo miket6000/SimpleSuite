@@ -10,6 +10,7 @@ import '../providers/tile_unit_store.dart';
 import '../providers/tracker_provider.dart';
 import '../ui/tile_catalog.dart';
 import '../ui/edit_mode.dart';
+import '../ui/menu_sheet.dart';
 import '../ui/tile_grid_view.dart';
 import '../ui/tile_layout.dart';
 import '../ui/tile_layout_store.dart';
@@ -427,8 +428,8 @@ class _OverviewScreenState extends State<OverviewScreen> {
                   canListen: provider.isConnected,
                   onStop: () => provider.selectRemoteUID(null),
                   onListen: () => provider.selectRemoteUID(device.uid),
-                  onLongPress: (details) => _showTrackerMenu(
-                      context, device.uid, details.globalPosition),
+                  onLongPress: (details) =>
+                      _showTrackerMenu(context, device.uid),
                 );
               }),
           ],
@@ -439,27 +440,16 @@ class _OverviewScreenState extends State<OverviewScreen> {
 
   /// Long-press entry point for per-tracker actions. Rename is the first
   /// entry; further actions go in [_TrackerAction] and the items below.
-  Future<void> _showTrackerMenu(
-    BuildContext context,
-    String uid,
-    Offset position,
-  ) async {
-    final action = await showMenu<_TrackerAction>(
+  Future<void> _showTrackerMenu(BuildContext context, String uid) async {
+    final provider = Provider.of<TrackerProvider>(context, listen: false);
+    final action = await showMenuSheet<_TrackerAction>(
       context: context,
-      position: RelativeRect.fromLTRB(
-        position.dx,
-        position.dy,
-        position.dx,
-        position.dy,
-      ),
+      title: '${provider.displayNameFor(uid) ?? uid} — actions',
       items: const [
-        PopupMenuItem<_TrackerAction>(
-          value: _TrackerAction.rename,
-          child: Row(children: [
-            Icon(Icons.edit_outlined, size: 18),
-            SizedBox(width: 8),
-            Text('Rename'),
-          ]),
+        MenuSheetItem<_TrackerAction>(
+          _TrackerAction.rename,
+          'Rename',
+          icon: Icons.edit_outlined,
         ),
       ],
     );
