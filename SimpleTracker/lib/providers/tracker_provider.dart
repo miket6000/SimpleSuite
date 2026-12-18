@@ -15,6 +15,7 @@ import '../services/ground_station_service.dart';
 import '../services/logging_service.dart';
 import '../services/serial_transport.dart';
 import '../services/settings_service.dart';
+import 'listen_target_store.dart';
 
 /// Central application state machine (Java `TrackerProvider` parity):
 /// owns the [TrackerState], delegates all serial work to the V2
@@ -45,6 +46,7 @@ class TrackerProvider extends ChangeNotifier {
   late final GroundStationService _gs;
   late final V2SettingsService _settings;
   final TelemetryTracker _tracker = TelemetryTracker();
+  final ListenTargetStore _listenTarget = ListenTargetStore();
 
   // State
   TrackerState _state = TrackerState.disconnected;
@@ -128,7 +130,14 @@ class TrackerProvider extends ChangeNotifier {
   bool get isConnected =>
       _state != TrackerState.disconnected && _state != TrackerState.connecting;
   bool get isScanning => _state == TrackerState.scanning;
-  bool get isPaired => _state == TrackerState.tracking;
+
+  /// CR-4: the unified "listening" notion — the settled state, or the
+  /// transient connecting that a tap-to-listen owns (pair watchdog armed:
+  /// the invisible AUTO_PAIR handshake / audit sweep is in flight).
+  /// Start-Scan gating and the row UI read this, never raw states.
+  bool get isListening =>
+      _state == TrackerState.listening ||
+      (_state == TrackerState.connecting && _pairWatchdog != null);
   bool get isRemoteOnline => _tracker.isRemoteOnline && isConnected;
 
   String? get groundStationUid => _gs.groundStationUid;
@@ -221,9 +230,11 @@ class TrackerProvider extends ChangeNotifier {
       // must not flip tiles or "confirm" an unrelated pair
       if (render.uid == _selectedRemoteUID) {
         _tracker.updateRemote(render.fix, render.rssi, render.uid);
-        if (_state == TrackerState.pairing) {
-          // first telemetry confirms the pair even without EVT_PAIR_STATUS
-          _transition(TrackerState.tracking);
+        if (_state == TrackerState.connecting && _pairWatchdog != null) {
+          // CR-4: first telemetry confirms the (invisible) pair even
+          // without EVT_PAIR_STATUS -> the app is listening
+          _transition(TrackerState.listening);
+          _persistListenTarget();
         }
       }
     } else if (render is LocalFixEvent) {
@@ -252,7 +263,7 @@ class TrackerProvider extends ChangeNotifier {
     _cancelPairWatchdog();
     final budget = pairBudgetOverride ?? pairBudget;
     _pairWatchdog = Timer(budget, () {
-      if (_disposed || _state != TrackerState.pairing) return;
+      if (_disposed || _state != TrackerState.connecting) return;
       // §5.4 budget expired without EVT_PAIR_STATUS (or confirming
       // telemetry): give up, and drop the row the SUBSCRIBE created
       // (§4.8 — it stays unpaired otherwise).
@@ -289,8 +300,7 @@ class TrackerProvider extends ChangeNotifier {
           'Channel hit CH${e.ch} (no uid, RSSI ${e.rssi}) — channel busy'));
       return;
     }
-    final isOurPair =
-        e.uid == _selectedRemoteUID && _state == TrackerState.pairing;
+    final isOurPair = e.uid == _selectedRemoteUID && isListening;
     final next = Map<String, DiscoveredDevice>.of(_discoveredDevices);
     final existing = next[e.uid];
     if (existing != null) {
@@ -324,7 +334,7 @@ class TrackerProvider extends ChangeNotifier {
       // failed pair, never a throw.
       unawaited(_log.warning(
           'Pair status $statusCode unknown for $uid — treating as failed'));
-      if (_state == TrackerState.pairing) {
+      if (_state == TrackerState.connecting) {
         _transition(TrackerState.idle);
       }
       return;
@@ -349,15 +359,16 @@ class TrackerProvider extends ChangeNotifier {
         }
         _reservedChannels[_nextChannelIndex % 24] = uid;
         _nextChannelIndex++;
-        _transition(TrackerState.tracking);
+        _transition(TrackerState.listening);
+        _persistListenTarget();
       case PairStatus.timeout:
         unawaited(_log.warning('Pair timed out for $uid'));
-        if (_state == TrackerState.pairing) {
+        if (_state == TrackerState.connecting) {
           _transition(TrackerState.idle);
         }
       case PairStatus.rejected:
         unawaited(_log.warning('Pair rejected for $uid'));
-        if (_state == TrackerState.pairing) {
+        if (_state == TrackerState.connecting) {
           _transition(TrackerState.idle);
         }
       case PairStatus.noChannel:
@@ -366,7 +377,7 @@ class TrackerProvider extends ChangeNotifier {
         // unpaired; the host unsubscribes it (fire-and-forget).
         unawaited(_log.warning(
             'Pair NO_CHANNEL for $uid — all preset channels busy'));
-        if (_state == TrackerState.pairing) {
+        if (_state == TrackerState.connecting) {
           _transition(TrackerState.idle);
         }
         unawaited(_gs.unsubscribe(uid));
@@ -424,6 +435,10 @@ class TrackerProvider extends ChangeNotifier {
         unawaited(_log.info('Re-subscribing $previous'));
         await selectRemoteUID(previous);
       }
+      // CR-4: cold-start restore — re-attach to the persisted listening
+      // target (the focus-loss fix: One UI kills the app in the
+      // background; the tracker keeps transmitting on its channel).
+      await _restoreListenTarget();
     } catch (e) {
       unawaited(_log.error('Connect error: $e'));
       _transition(TrackerState.disconnected);
@@ -507,8 +522,8 @@ class TrackerProvider extends ChangeNotifier {
   void _transition(TrackerState newState) {
     if (_disposed || _state == newState) return;
     unawaited(_log.state(_state.name, newState.name));
-    // leaving PAIRING closes the §5.4 pair-status watch
-    if (newState != TrackerState.pairing) {
+    // leaving the listen-flow transient closes the §5.4 pair-status watch
+    if (newState != TrackerState.connecting) {
       _cancelPairWatchdog();
     }
     _state = newState;
@@ -520,28 +535,9 @@ class TrackerProvider extends ChangeNotifier {
   // ---------------------------------------------------------------------------
 
   void clearDiscoveredDevices() {
-    // a passive listen rides on a row in this list — detach first so the
-    // radio returns to the user's channel
-    unawaited(_detachListenOnly());
-    // Clearing the list must also DETACH the tracked device: the state
-    // machine (and the Start Scan button, disabled during TRACKING) are
-    // otherwise stuck tracking a row that no longer exists. Unsubscribe
-    // the row and put the radio back on the discovery channel (a pair
-    // left it on the preset channel, where the next scan would find
-    // nothing — unpaired trackers only listen there).
-    final selected = _selectedRemoteUID;
-    if (selected != null) {
-      if (isConnected) unawaited(_gs.unsubscribe(selected));
-      unawaited(_restoreDiscoveryRadio());
-    }
-    _selectedRemoteUID = null;
-    _cancelPairWatchdog();
-    _tracker.resetRemoteTracking();
-    if (_state == TrackerState.tracking ||
-        _state == TrackerState.listening ||
-        _state == TrackerState.pairing) {
-      _transition(TrackerState.idle);
-    }
+    // CR-4: Clear Devices detaches fully — the shared stop path
+    // (unsubscribe + radio restore + state reset), then the list clears.
+    unawaited(_stopListeningSession());
     _discoveredDevices = {};
     notifyListeners();
   }
@@ -668,16 +664,83 @@ class TrackerProvider extends ChangeNotifier {
   // Subscribe / pair
   // ---------------------------------------------------------------------------
 
+  // ---------------------------------------------------------------------------
+  // CR-4 listening-target persistence (the focus-loss fix)
+  // ---------------------------------------------------------------------------
+
+  /// Persist the listening target as soon as the app is listening (an
+  /// attach or a completed pair). A cold start re-attaches from this.
+  void _persistListenTarget() {
+    final uid = _selectedRemoteUID;
+    if (uid == null) return;
+    final device = _discoveredDevices[uid];
+    final ch = device != null ? _presetChannelOf(device) : null;
+    unawaited(_listenTarget.save(uid, ch ?? _listenOnlyChannel));
+  }
+
+  void _clearListenTarget() {
+    unawaited(_listenTarget.clear());
+  }
+
+  /// Cold-start restore (the focus-loss fix, bench-verified defect): the
+  /// app was killed by the OS in the background; the TRACKER is still
+  /// paired and transmitting on its channel while the fresh provider has
+  /// no rows and no channel knowledge — the UI showed "no tracker"
+  /// forever (a paired tracker never answers discovery). With the
+  /// persisted target: synthesize the row, tune (channel known) +
+  /// SUBSCRIBE flags=0, telemetry resumes.
+  Future<void> _restoreListenTarget() async {
+    if (!isConnected || _selectedRemoteUID != null) return;
+    final target = await _listenTarget.load();
+    if (target == null) return;
+    final uid = target.uid;
+    // synthesize the row so the UI shows the tracker we re-attach to
+    if (!_discoveredDevices.containsKey(uid)) {
+      _mergeDevice(uid, 0);
+      if (target.channel != null) {
+        _discoveredDevices[uid]!.channelName = 'CH${target.channel}';
+      }
+      notifyListeners();
+    }
+    await _log.info('Restoring listening target $uid'
+        '${target.channel != null ? " on CH${target.channel}" : ""}');
+    await selectRemoteUID(uid);
+  }
+
+  /// CR-4: stop listening (shared by the row's Stop button and Clear
+  /// Devices): unsubscribe the device-side row, restore the radio to the
+  /// discovery channel (the listen snapshot, or the settings table for a
+  /// pair-path listen) and drop the tracking state.
+  Future<void> _stopListeningSession() async {
+    final previous = _selectedRemoteUID;
+    if (previous != null && isConnected) {
+      // unsubscribe the device-side row BEFORE dropping the local
+      // reference (a null-row unsubscribe must not wedge the state task)
+      await _gs.unsubscribe(previous);
+    }
+    await _detachListenOnly();
+    if (_listenOnlyRestore == null) {
+      await _restoreDiscoveryRadio();
+    }
+    _selectedRemoteUID = null;
+    _cancelPairWatchdog();
+    _tracker.resetRemoteTracking();
+    _clearListenTarget();
+    if (_state == TrackerState.listening ||
+        _state == TrackerState.connecting) {
+      _transition(TrackerState.idle);
+    }
+  }
+
   Future<void> selectRemoteUID(String? uid) async {
     if (uid != null && !_discoveredDevices.containsKey(uid)) {
       return;
     }
     final device = uid != null ? _discoveredDevices[uid] : null;
-    final previous = _selectedRemoteUID;
-    if (uid == null && previous != null && isConnected) {
-      // unsubscribe the device-side row BEFORE dropping the local
-      // reference (a null-row unsubscribe must not wedge the state task)
-      await _gs.unsubscribe(previous);
+    if (uid == null && isConnected) {
+      await _stopListeningSession();
+      notifyListeners();
+      return;
     }
     _selectedRemoteUID = uid;
     notifyListeners();
@@ -692,29 +755,28 @@ class TrackerProvider extends ChangeNotifier {
           await _log.serial('> DISCOVER_CANCEL');
         }
       }
-      if (device != null && device.pairedElsewhere) {
-        // v2.1 listen-only (CR-2): the tracker is paired to ANOTHER
-        // ground station — a passive subscription cannot interfere with
-        // it (re-pairing cannot succeed anyway: it no longer listens on
-        // the discovery channel).
+      // CR-4 unified model: channel KNOWN (audit hit, or our own pair
+      // from this session) -> tune + subscribe flags=0, no pair
+      // handshake; channel UNKNOWN -> the AUTO_PAIR handshake runs
+      // invisibly while connecting (first telemetry -> listening).
+      if (device != null && device.channelName != null) {
         await _attachListenOnly(device);
       } else {
-        // our own pair flow: leave the foreign channel first (the radio
-        // must be on the discovery channel for the sweep + PAIR_CMD)
+        // leave the foreign channel first (the radio must be on the
+        // discovery channel for the sweep + PAIR_CMD)
         await _detachListenOnly();
-        _transition(TrackerState.pairing);
-        // §5.4: arm the pair-status budget (8 s, or 68 s under
-        // CAP_CHANNEL_AUDIT where the pre-pair sweep can run first).
+        _transition(TrackerState.connecting);
+        // §5.4: arm the pair-status budget (8 s, or ~120 s under
+        // CAP_CHANNEL_AUDIT where the pre-pair sweep + hunt can run).
         _startPairWatchdog(uid);
         // SUBSCRIBE AUTO_PAIR: the firmware pairs (air round trip
         // ≤ 8 s after the v2.1 sweep) and streams EVT_PAIR_STATUS;
-        // telemetry confirms.
+        // telemetry confirms. The UI shows only "Connecting…".
         if (!await _gs.subscribe(uid, 0x01)) {
           await _log.error('SUBSCRIBE rejected for $uid');
           _transition(TrackerState.idle);
         }
-        // EVT_PAIR_STATUS / EVT_TELEMETRY renders complete the flow.
-        await _log.serial('> SUBSCRIBE $uid AUTO_PAIR (awaiting status)');
+        await _log.serial('> SUBSCRIBE $uid AUTO_PAIR (listening…)');
       }
     } else if (uid == null && isConnected) {
       await _detachListenOnly();
@@ -724,11 +786,11 @@ class TrackerProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Attach the v2.1 listen-only subscription to a tracker paired
-  /// elsewhere: RADIO_CONFIG to its §9.1 preset channel, then SUBSCRIBE
-  /// flags=0 (row created, NO pairing attempted — §4.8). Strictly
-  /// receive-only: the voltage timer is never started for it and
-  /// AUTO_PAIR is never re-sent (reconnect re-runs this flow instead).
+  /// CR-4 attach: the channel is KNOWN (audit hit, or our own pair from
+  /// this session) — RADIO_CONFIG to its §9.1 preset channel, then
+  /// SUBSCRIBE flags=0 (row created, NO pairing attempted — §4.8).
+  /// Receive-only: no AUTO_PAIR is ever re-sent for this uid and
+  /// VOLTAGE_REQ is suppressed (vbat rides TELEMETRY_COMPACT since CR-3).
   Future<void> _attachListenOnly(DiscoveredDevice device) async {
     final ch = _presetChannelOf(device);
     if (ch == null) {
@@ -776,8 +838,7 @@ class TrackerProvider extends ChangeNotifier {
     _listenOnlyChannel = ch;
     _tracker.resetRemoteTracking(); // fresh telemetry slot for this tracker
     _transition(TrackerState.listening);
-    unawaited(_log.info('Listening to ${device.uid} on CH$ch '
-        '(paired elsewhere; passive)'));
+    unawaited(_log.info('Listening to ${device.uid} on CH$ch'));
   }
 
   /// Leave the listen-only subscription: restore the settings/radio the

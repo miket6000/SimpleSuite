@@ -363,10 +363,12 @@ class _OverviewScreenState extends State<OverviewScreen> {
             Row(children: [
               Expanded(
                 child: OutlinedButton(
-                  // Java disables Start Scan while PAIRING/TRACKING
+                  // CR-4 model: you scan when you're connected and NOT
+                  // listening (the scan cycle interleaves CHANNEL_AUDIT
+                  // sweeps to find paired trackers on their channels)
                   onPressed: provider.isConnected &&
-                          provider.state != TrackerState.pairing &&
-                          provider.state != TrackerState.tracking
+                          !provider.isListening &&
+                          !provider.isScanning
                       ? (provider.isScanning
                           ? provider.stopScan
                           : provider.startScan)
@@ -395,23 +397,21 @@ class _OverviewScreenState extends State<OverviewScreen> {
             else
               ...provider.discoveredDevices.entries.map((entry) {
                 final device = entry.value;
-                final isTracked = provider.selectedRemoteUID == device.uid;
+                final isListened = provider.selectedRemoteUID == device.uid;
                 return _DeviceRow(
                   uid: device.uid,
-                  paired: device.isPaired || device.pairedElsewhere,
                   rssi: device.rssi,
                   channelLabel: device.channelLabel,
-                  tracked: isTracked,
-                  // Java enables Track on every row whenever connected, so
-                  // a user can re-subscribe to a different device
-                  // mid-session (G4 blocking finding 4). CR-2: a device
-                  // paired ELSEWHERE gets a Listen affordance (passive
-                  // v2.1 listen-only subscription, provider.listenOnlyUid)
-                  // instead of a pair attempt that could only time out.
-                  canTrack: provider.isConnected,
-                  foreign: device.pairedElsewhere,
-                  listenOnly: provider.isListenOnly,
-                  onTrack: () => provider.selectRemoteUID(device.uid),
+                  listened: isListened,
+                  connecting: isListened && provider.isListening == false &&
+                      provider.selectedRemoteUID == device.uid &&
+                      provider.state == TrackerState.connecting,
+                  // CR-4: one action per row - Listen (tune + subscribe;
+                  // the pair handshake is invisible when the channel is
+                  // unknown) / Stop (unsubscribe + radio restore).
+                  canListen: provider.isConnected,
+                  onStop: () => provider.selectRemoteUID(null),
+                  onListen: () => provider.selectRemoteUID(device.uid),
                 );
               }),
           ],
@@ -423,32 +423,34 @@ class _OverviewScreenState extends State<OverviewScreen> {
 
 final class _DeviceRow extends StatelessWidget {
   final String uid;
-  final bool paired;
   final int rssi;
   final String channelLabel;
-  final bool tracked;
-  final bool canTrack;
-  final bool foreign;
-  final bool listenOnly;
-  final VoidCallback onTrack;
+
+  /// This row is the tracker the app is (or is about to be) listening to.
+  final bool listened;
+
+  /// The listen flow's transient (channel audit / invisible pair) — the
+  /// button shows a disabled "Connecting…" until telemetry flows.
+  final bool connecting;
+  final bool canListen;
+  final VoidCallback onStop;
+  final VoidCallback onListen;
 
   const _DeviceRow({
     required this.uid,
-    required this.paired,
     required this.rssi,
     required this.channelLabel,
-    required this.tracked,
-    required this.canTrack,
-    required this.foreign,
-    required this.listenOnly,
-    required this.onTrack,
+    required this.listened,
+    required this.connecting,
+    required this.canListen,
+    required this.onStop,
+    required this.onListen,
   });
 
   @override
   Widget build(BuildContext context) {
-    final meta = channelLabel;
     return Card(
-      color: tracked ? const Color(0xFF1E2B38) : const Color(0xFF161B20),
+      color: listened ? const Color(0xFF1E2B38) : const Color(0xFF161B20),
       margin: const EdgeInsets.symmetric(vertical: 4),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -457,33 +459,25 @@ final class _DeviceRow extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(children: [
-                  Text(uid, style: const TextStyle(fontWeight: FontWeight.bold)),
-                  const SizedBox(width: 8),
-                  _Badge(
-                      label: paired ? 'PAIRED' : 'NEW',
-                      color: paired
-                          ? const Color(0xFF2F7D3F)
-                          : const Color(0xFF4A9EFF)),
-                ]),
-                Text('$meta · RSSI $rssi dBm',
+                Text(uid, style: const TextStyle(fontWeight: FontWeight.bold)),
+                Text(
+                    listened
+                        ? 'listening · $channelLabel · RSSI $rssi dBm'
+                        : '$channelLabel · RSSI $rssi dBm',
                     style:
                         const TextStyle(fontSize: 12, color: Colors.white54)),
               ],
             ),
           ),
           ElevatedButton(
-            onPressed: canTrack ? onTrack : null,
+            // CR-4: one action per row. While connecting (the invisible
+            // pair / audit sweep) the button is disabled and says so.
+            onPressed: connecting ? null : (listened ? onStop : onListen),
             style: ElevatedButton.styleFrom(
-              backgroundColor:
-                  tracked ? const Color(0xFF2F7D3F) : null,
+              backgroundColor: listened ? const Color(0xFF2F7D3F) : null,
             ),
-            // CR-2 listen-only: a paired-elsewhere device is tracked
-            // passively — the wording says so; 'PAIRED' badge + channel
-            // stay honest about whose pair it is.
-            child: Text(tracked
-                ? (listenOnly ? 'Listening' : 'Tracking')
-                : (foreign ? 'Listen' : 'Track')),
+            child: Text(
+                listened ? 'Stop' : (connecting ? 'Connecting…' : 'Listen')),
           ),
         ]),
       ),
@@ -491,24 +485,3 @@ final class _DeviceRow extends StatelessWidget {
   }
 }
 
-final class _Badge extends StatelessWidget {
-  final String label;
-  final Color color;
-
-  const _Badge({required this.label, required this.color});
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.2),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: color),
-      ),
-      child: Text(label,
-          style: TextStyle(
-              fontSize: 10, color: color, fontWeight: FontWeight.bold)),
-    );
-  }
-}

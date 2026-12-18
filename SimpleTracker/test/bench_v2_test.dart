@@ -96,10 +96,10 @@ void main() {
       await provider.selectRemoteUID(remoteUid);
       final deadline = DateTime.now().add(const Duration(seconds: 9));
       while (DateTime.now().isBefore(deadline)) {
-        if (provider.state == TrackerState.tracking) break;
+        if (provider.state == TrackerState.listening) break;
         await Future<void>.delayed(const Duration(milliseconds: 100));
       }
-      if (provider.state == TrackerState.tracking) break;
+      if (provider.state == TrackerState.listening) break;
       bench('pair attempt $attempt did not complete (state '
           '${provider.state}) — unsubscribing and retrying');
       for (final l in provider.logs) {
@@ -113,7 +113,7 @@ void main() {
       }
       await provider.selectRemoteUID(null); // unsubscribe the device-side row
     }
-    await pumpUntil(() => provider.state == TrackerState.tracking,
+    await pumpUntil(() => provider.state == TrackerState.listening,
         what: 'pair completes to TRACKING',
         timeout: const Duration(seconds: 5));
     bench('tracking: $remoteUid');
