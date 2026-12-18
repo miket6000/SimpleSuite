@@ -1,4 +1,4 @@
-import 'dart:math' show sqrt;
+import 'dart:math' show min, sqrt;
 
 import 'dart:async';
 
@@ -49,6 +49,13 @@ final class TileGridView extends StatefulWidget {
   /// define the auto-scroll edge zones.
   final GlobalKey? autoScrollBoundsKey;
 
+  /// The user's per-tile unit choice (tile key → unit id), owned and
+  /// persisted by the screen; null = the catalog default rendering.
+  final String? Function(String tileKey)? unitIdOf;
+
+  /// Called when the user picks a unit in a tile's long-press menu.
+  final void Function(String tileKey, String unitId)? onUnitChanged;
+
   const TileGridView({
     super.key,
     required this.layout,
@@ -57,6 +64,8 @@ final class TileGridView extends StatefulWidget {
     this.scale = 1.0,
     this.autoScrollController,
     this.autoScrollBoundsKey,
+    this.unitIdOf,
+    this.onUnitChanged,
     this.onLayoutChanged,
   });
 
@@ -66,7 +75,8 @@ final class TileGridView extends StatefulWidget {
   /// proxy box whose hit-testing ignores the child's scale, so all tile
   /// taps/drags land in the wrong place once the grid is scaled
   /// (on-device finding).
-  static Size naturalSize({required TileLayout layout, required bool editable}) {
+  static Size naturalSize(
+      {required TileLayout layout, required bool editable}) {
     final cols = layout.columns;
     final rows = layout.rows() + (editable ? _editExtraRows : 0);
     return Size(
@@ -74,7 +84,6 @@ final class TileGridView extends StatefulWidget {
       pad * 2 + rows * cellH + (rows - 1) * gap,
     );
   }
-
 
   @override
   State<TileGridView> createState() => _TileGridViewState();
@@ -129,7 +138,8 @@ class _TileGridViewState extends State<TileGridView> {
   double _h(int rowSpan) => rowSpan * _ch + (rowSpan - 1) * _g;
 
   int get _gridRows =>
-      widget.layout.rows() + (widget.editable ? TileGridView._editExtraRows : 0);
+      widget.layout.rows() +
+      (widget.editable ? TileGridView._editExtraRows : 0);
 
   int _clampCol(double px) =>
       ((px - _p) / (_cw + _g)).floor().clamp(0, widget.layout.columns - 1);
@@ -173,8 +183,8 @@ class _TileGridViewState extends State<TileGridView> {
   // disabled by the drag itself holding the gesture arena.
   void _startAutoScroll() {
     _autoScrollTimer?.cancel();
-    _autoScrollTimer =
-        Timer.periodic(const Duration(milliseconds: 16), (_) => _autoScrollTick());
+    _autoScrollTimer = Timer.periodic(
+        const Duration(milliseconds: 16), (_) => _autoScrollTick());
   }
 
   void _autoScrollTick() {
@@ -351,15 +361,14 @@ class _TileGridViewState extends State<TileGridView> {
     if (_dragKey != null) {
       final p = widget.layout.find(_dragKey!);
       if (p != null) {
-        return _Highlight(_pendingCol, _pendingRow, p.colSpan, p.rowSpan,
-            _pendingValid);
+        return _Highlight(
+            _pendingCol, _pendingRow, p.colSpan, p.rowSpan, _pendingValid);
       }
     }
     if (_resizeKey != null) {
       final p = widget.layout.find(_resizeKey!);
       if (p != null) {
-        return _Highlight(
-            p.col, p.row, _pendingW, _pendingH, _pendingValid);
+        return _Highlight(p.col, p.row, _pendingW, _pendingH, _pendingValid);
       }
     }
     return null;
@@ -383,6 +392,7 @@ class _TileGridViewState extends State<TileGridView> {
 
   Widget _buildTile(TilePlacement tp, TileCatalog spec) {
     final selected = _selectedKey == tp.key;
+    final unitId = widget.unitIdOf?.call(tp.key);
     // Hold-to-drag recognizer (mouse: immediate; touch: ~220 ms hold).
     // A plain pan recognizer loses vertical drags to the page scroll's
     // vertical recognizer in the gesture arena (on-device finding); the
@@ -412,16 +422,20 @@ class _TileGridViewState extends State<TileGridView> {
                 : () {};
             instance.onDragStart =
                 widget.editable ? (d) => _dragStart(tp, d) : (_) {};
-            instance.onDragUpdate = widget.editable && _dragKey == tp.key
-                ? _dragUpdate
-                : (_) {};
+            instance.onDragUpdate =
+                widget.editable && _dragKey == tp.key ? _dragUpdate : (_) {};
             instance.onDragEnd =
                 widget.editable && _dragKey == tp.key ? _dragEnd : (_) {};
-            instance.onDragCancel = widget.editable && _dragKey == tp.key
-                ? _gestureCancel
-                : () {};
+            instance.onDragCancel =
+                widget.editable && _dragKey == tp.key ? _gestureCancel : () {};
             instance.shouldClaim =
                 (global) => !_overlayControlsContain(tp, global);
+            // Long-press unit menu: armed ONLY in non-edit mode and only
+            // when the tile has unit alternatives — in edit mode the
+            // hold is the drag pick-up and must stay that way.
+            instance.holdOpensMenu = !widget.editable && spec.units.isNotEmpty;
+            instance.onHold =
+                instance.holdOpensMenu ? (_) => _showUnitMenu(tp, spec) : null;
           },
         ),
       },
@@ -430,21 +444,19 @@ class _TileGridViewState extends State<TileGridView> {
         scale: widget.scale,
         gridLocalFromGlobal: _globalToGridLocal,
         resizing: _resizeKey == tp.key,
-        value: spec.value(widget.snapshot),
+        value: spec.valueFor(widget.snapshot, unitId),
+        unit: spec.unitFor(widget.snapshot, unitId),
         good: spec.good?.call(widget.snapshot),
         editable: widget.editable,
         selected: selected,
         onRemove: () => _removeTile(tp.key),
-        onResizePanCancel: widget.editable && _resizeKey == tp.key
-            ? _gestureCancel
-            : null,
-        onResizePanStart:
-            widget.editable ? (d) => _resizeStart(tp, d) : null,
+        onResizePanCancel:
+            widget.editable && _resizeKey == tp.key ? _gestureCancel : null,
+        onResizePanStart: widget.editable ? (d) => _resizeStart(tp, d) : null,
         onResizePanUpdate:
             widget.editable && _resizeKey == tp.key ? _resizeUpdate : null,
-        onResizePanEnd: widget.editable && _resizeKey == tp.key
-            ? _resizeEnd
-            : null,
+        onResizePanEnd:
+            widget.editable && _resizeKey == tp.key ? _resizeEnd : null,
       ),
     );
   }
@@ -475,13 +487,53 @@ class _TileGridViewState extends State<TileGridView> {
       final centerY = _y(p.row) + _dragTranslation.dy + _h(p.rowSpan) / 2;
       _pendingCol = _clampCol(centerX);
       _pendingRow = _clampRow(centerY);
-      _pendingValid = widget.layout.isFree(
-          _pendingCol, _pendingRow, p.colSpan, p.rowSpan, p.key);
+      _pendingValid = widget.layout
+          .isFree(_pendingCol, _pendingRow, p.colSpan, p.rowSpan, p.key);
     });
   }
 
   void _gestureCancel() {
     setState(_cancelGesture);
+  }
+
+  /// The tile's long-press unit chooser (non-edit mode; armed by
+  /// [TileDragGestureRecognizer.holdOpensMenu]). Shows the catalog's
+  /// unit alternatives with the current choice ticked; picking one
+  /// reports it to the owner, which persists it per tile key.
+  Future<void> _showUnitMenu(TilePlacement tp, TileCatalog spec) async {
+    final current = widget.unitIdOf?.call(tp.key);
+    final chosen = await showModalBottomSheet<String>(
+      context: context,
+      builder: (sheet) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+              child: Text('${spec.title} — units',
+                  style: Theme.of(sheet).textTheme.titleMedium),
+            ),
+            for (final u in spec.units)
+              ListTile(
+                leading: Icon(u.id == current
+                    ? Icons.radio_button_checked
+                    : Icons.radio_button_off),
+                title: Text(u.label),
+                trailing: Text(u.symbol,
+                    style: Theme.of(sheet)
+                        .textTheme
+                        .bodyMedium
+                        ?.copyWith(color: Colors.white60)),
+                onTap: () => Navigator.pop(sheet, u.id),
+              ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+    if (chosen != null && chosen != current) {
+      widget.onUnitChanged?.call(tp.key, chosen);
+    }
   }
 
   void _dragEnd(DragEndDetails d) {
@@ -522,11 +574,9 @@ class _TileGridViewState extends State<TileGridView> {
     final dx = d.localPosition.dx - _resizeStartLocal.dx;
     final dy = d.localPosition.dy - _resizeStartLocal.dy;
     setState(() {
-      _pendingW = (_resizeStartW +
-              ((dx + _g) / (_cw + _g)).floor())
+      _pendingW = (_resizeStartW + ((dx + _g) / (_cw + _g)).floor())
           .clamp(1, widget.layout.columns - p.col);
-      _pendingH = (_resizeStartH +
-              ((dy + _g) / (_ch + _g)).floor())
+      _pendingH = (_resizeStartH + ((dy + _g) / (_ch + _g)).floor())
           .clamp(1, TileLayout.maxColumns);
       _pendingValid =
           widget.layout.isFree(p.col, p.row, _pendingW, _pendingH, p.key);
@@ -570,6 +620,7 @@ class _TileCard extends StatelessWidget {
   final TileDragLocalFromGlobal gridLocalFromGlobal;
   final bool resizing;
   final String? value;
+  final String? unit;
   final bool? good;
   final bool editable;
   final bool selected;
@@ -579,9 +630,12 @@ class _TileCard extends StatelessWidget {
   final void Function(DragEndDetails)? onResizePanEnd;
   final VoidCallback? onResizePanCancel;
 
-  static const _baseValueFont = 26.0;
+  // Value font sized so short values (e.g. "123 m") fill the 1x1 tile's
+  // available height; long values shrink to fit via the FittedBox below.
+  static const _baseValueFont = 36.0;
   static const _baseMetaFont = 14.0;
   static const _maxScale = 3.0;
+  static const _valueUnitGap = 6.0;
 
   double scaleFloor() => scale;
 
@@ -591,6 +645,7 @@ class _TileCard extends StatelessWidget {
     required this.gridLocalFromGlobal,
     required this.resizing,
     required this.value,
+    required this.unit,
     required this.good,
     required this.editable,
     required this.selected,
@@ -604,27 +659,22 @@ class _TileCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(builder: (context, constraints) {
-      // Content scales with the tile's pixel size (Java fontScale =
-      // sqrt(area ratio) clamped 1..3; meta text grows at 0.4× the rate).
-      // Java fontScale = sqrt(area ratio vs the BASE 1x1 cell), clamped
-      // to [layoutScale .. 3]: a 1x1 tile at layout scale s renders its
-      // text at s (the grid is laid out natively at the scaled size), and
-      // larger spans zoom above that.
-      final area = constraints.maxWidth > 0 && constraints.maxHeight > 0
-          ? (constraints.maxWidth * constraints.maxHeight) /
-              (TileGridView.cellW * TileGridView.cellH)
-          : 1.0;
-      final scale = (area <= 0
-              ? 1.0
-              : sqrt(area))
-          .clamp(scaleFloor(), _maxScale)
-          .toDouble();
+      // Content scales with the tile's pixel size, capped by the HEIGHT
+      // ratio. Java's fontScale = sqrt(area ratio vs the BASE 1x1 cell)
+      // grows a wide 2x1 tile's font 1.43x with no extra height to grow
+      // into — the FittedBox below then shrinks the value back, even
+      // below the 1x1 size (user finding). sqrt(area) is kept for tall
+      // tiles, where there IS extra height; a 1x1 tile at layout scale s
+      // still renders its text at s (the grid lays out natively scaled).
+      final wRatio = constraints.maxWidth / TileGridView.cellW;
+      final hRatio = constraints.maxHeight / TileGridView.cellH;
+      final areaScale = wRatio > 0 && hRatio > 0 ? sqrt(wRatio * hRatio) : 1.0;
+      final scale =
+          min(areaScale, hRatio).clamp(scaleFloor(), _maxScale).toDouble();
       // Meta fonts grow at 0.4x the rate when upscaling (Java parity) but
       // must shrink proportionally when downscaling — a fixed-rate meta
       // line overflows small tiles (on-device finding).
-      final metaScale = scale < 1.0
-          ? scale
-          : (scale - 1) * 0.4 + 1;
+      final metaScale = scale < 1.0 ? scale : (scale - 1) * 0.4 + 1;
       final isBad = !(good ?? true);
 
       return Material(
@@ -647,7 +697,10 @@ class _TileCard extends StatelessWidget {
         child: Stack(
           children: [
             Padding(
-              padding: const EdgeInsets.all(16),
+              // Chrome scales with the content so small tiles don't lose
+              // their whole height to fixed padding — the same physics
+              // that shrank wide tiles' values.
+              padding: EdgeInsets.all(16 * scale),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -661,35 +714,58 @@ class _TileCard extends StatelessWidget {
                       )),
                   const SizedBox(height: 2),
                   // One-line value that shrinks to fit the remaining tile
-                  // space instead of wrapping: a wrapping value plus the
-                  // title and unit lines overflows a 1x1 tile (on-device
-                  // finding + G4 note). Bounds are finite (fixed cell
-                  // size), so Expanded is safe here.
+                  // space instead of wrapping: a wrapping value overflows
+                  // a 1x1 tile (on-device finding + G4 note). The unit
+                  // sits inline at the value's baseline (no separate unit
+                  // line — that wasted a row and left the value small)
+                  // and is hidden while there is no value to attach it
+                  // to. Bounds are finite (fixed cell size), so Expanded
+                  // is safe here.
                   Expanded(
                     child: FittedBox(
                       fit: BoxFit.scaleDown,
                       alignment: Alignment.centerLeft,
-                      child: Text(
-                        value ?? '—',
-                        maxLines: 1,
-                        softWrap: false,
-                        overflow: TextOverflow.visible,
-                        style: TextStyle(
-                          fontSize: _baseValueFont * scale,
-                          fontWeight: FontWeight.w600,
-                          color: Colors.white,
-                        ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.baseline,
+                        textBaseline: TextBaseline.alphabetic,
+                        children: [
+                          Text(
+                            value ?? '—',
+                            maxLines: 1,
+                            softWrap: false,
+                            overflow: TextOverflow.visible,
+                            style: TextStyle(
+                              fontSize: _baseValueFont * scale,
+                              fontWeight: FontWeight.w600,
+                              color: Colors.white,
+                            ),
+                          ),
+                          // Hide the unit together with the value:
+                          // coordinate tiles render the '—' dash for a
+                          // missing fix and must not read "— ° N". The
+                          // unit uses the VALUE font size — a smaller
+                          // unit inside the shrink-to-fit box renders
+                          // inconsistently (user finding); white60 keeps
+                          // the visual hierarchy.
+                          if (unit != null &&
+                              unit!.isNotEmpty &&
+                              !TileCatalog.isNoData(value)) ...[
+                            SizedBox(width: _valueUnitGap),
+                            Text(
+                              unit!,
+                              maxLines: 1,
+                              overflow: TextOverflow.visible,
+                              style: TextStyle(
+                                fontSize: _baseValueFont * scale,
+                                color: Colors.white60,
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
                     ),
                   ),
-                  if (spec.unit != null && spec.unit!.isNotEmpty)
-                    Text(spec.unit!,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: _baseMetaFont * metaScale,
-                          color: Colors.white60,
-                        )),
                 ],
               ),
             ),
@@ -727,9 +803,8 @@ class _TileCard extends StatelessWidget {
                           claimOnDown: true,
                         ),
                         (instance) {
-                          instance.onDragStart = editable
-                              ? (onResizePanStart ?? (_) {})
-                              : (_) {};
+                          instance.onDragStart =
+                              editable ? (onResizePanStart ?? (_) {}) : (_) {};
                           instance.onDragUpdate = editable && resizing
                               ? (onResizePanUpdate ?? (_) {})
                               : (_) {};
@@ -779,12 +854,11 @@ class _DashedPainter extends CustomPainter {
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.5;
     const dash = 6.0;
-    final rrect = RRect.fromRectAndRadius(
-        Offset.zero & size, const Radius.circular(8));
+    final rrect =
+        RRect.fromRectAndRadius(Offset.zero & size, const Radius.circular(8));
 
     // dash the rounded-rect path approximately: dash each edge
-    final path = Path()
-      ..addRRect(rrect);
+    final path = Path()..addRRect(rrect);
     for (final metric in path.computeMetrics()) {
       var dist = 0.0;
       while (dist < metric.length) {

@@ -1,3 +1,4 @@
+import 'dart:async' show unawaited;
 import 'dart:io' show Platform;
 import 'dart:math' show min;
 
@@ -5,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../models/app_state.dart';
+import '../providers/tile_unit_store.dart';
 import '../providers/tracker_provider.dart';
 import '../ui/tile_catalog.dart';
 import '../ui/edit_mode.dart';
@@ -24,9 +26,15 @@ class OverviewScreen extends StatefulWidget {
 
 class _OverviewScreenState extends State<OverviewScreen> {
   final TileLayoutStore _store = TileLayoutStore();
+  final TileUnitStore _unitStore = TileUnitStore();
   TileLayout _layout = TileLayout.defaultLayout();
   bool _layoutLoaded = false;
   bool _editing = false;
+
+  /// Per-tile unit choice (tile key → unit id), loaded once at startup
+  /// and persisted on every change; null entries render the catalog
+  /// default until the load lands.
+  Map<String, String> _unitIds = {};
   final ScrollController _narrowScroll = ScrollController();
   final GlobalKey _scrollKey = GlobalKey();
   final GlobalKey _gridSectionKey = GlobalKey();
@@ -50,6 +58,17 @@ class _OverviewScreenState extends State<OverviewScreen> {
         _layoutLoaded = true;
       });
     });
+    _unitStore.load().then((units) {
+      if (!mounted) return;
+      setState(() => _unitIds = units);
+    });
+  }
+
+  void _unitChanged(String tileKey, String unitId) {
+    setState(() {
+      _unitIds = {..._unitIds, tileKey: unitId};
+    });
+    unawaited(_unitStore.save(_unitIds));
   }
 
   void _layoutChanged(TileLayout next) {
@@ -180,8 +199,8 @@ class _OverviewScreenState extends State<OverviewScreen> {
   Widget _buildScaledGrid(TileSnapshot snapshot) {
     if (!_layoutLoaded) return const SizedBox.shrink();
     return LayoutBuilder(builder: (context, constraints) {
-      final natural = TileGridView.naturalSize(
-          layout: _layout, editable: _editing);
+      final natural =
+          TileGridView.naturalSize(layout: _layout, editable: _editing);
       final scale = constraints.maxWidth.isFinite
           ? min(1.0, constraints.maxWidth / natural.width)
           : 1.0;
@@ -195,6 +214,8 @@ class _OverviewScreenState extends State<OverviewScreen> {
         autoScrollController: _narrowScroll,
         autoScrollBoundsKey: _scrollKey,
         onLayoutChanged: _layoutChanged,
+        unitIdOf: (tileKey) => _unitIds[tileKey],
+        onUnitChanged: _unitChanged,
       );
     });
   }
@@ -204,9 +225,8 @@ class _OverviewScreenState extends State<OverviewScreen> {
   /// The edit-mode toolbar (only shown while editing): Add Tile, columns
   /// stepper, Reset, hint text, Done.
   Widget _buildEditToolbar(TrackerProvider provider) {
-    final unplaced = TileCatalog.all
-        .where((t) => _layout.find(t.key) == null)
-        .toList();
+    final unplaced =
+        TileCatalog.all.where((t) => _layout.find(t.key) == null).toList();
     return Padding(
       padding: const EdgeInsets.all(8),
       child: Wrap(
@@ -231,8 +251,7 @@ class _OverviewScreenState extends State<OverviewScreen> {
                     enabled: false, child: Text('All tiles placed')),
             ],
             child: Container(
-              padding: const EdgeInsets.symmetric(
-                  horizontal: 16, vertical: 10),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
               decoration: BoxDecoration(
                 border: Border.all(color: Colors.white38),
                 borderRadius: BorderRadius.circular(20),
@@ -245,9 +264,8 @@ class _OverviewScreenState extends State<OverviewScreen> {
             children: [
               const Text('Columns'),
               IconButton(
-                onPressed: _columns > 1
-                    ? () => _setColumns(_columns - 1)
-                    : null,
+                onPressed:
+                    _columns > 1 ? () => _setColumns(_columns - 1) : null,
                 icon: const Icon(Icons.remove),
               ),
               Text('$_columns'),
@@ -341,8 +359,7 @@ class _OverviewScreenState extends State<OverviewScreen> {
                     : (provider.isConnected
                         ? provider.disconnect
                         : provider.connect),
-                child: Text(
-                    provider.isConnected ? 'Disconnect' : 'Connect'),
+                child: Text(provider.isConnected ? 'Disconnect' : 'Connect'),
               ),
               const Divider(height: 32),
             ],
@@ -372,9 +389,7 @@ class _OverviewScreenState extends State<OverviewScreen> {
                           ? provider.stopScan
                           : provider.startScan)
                       : null,
-                  child: Text(provider.isScanning
-                      ? 'Stop Scan'
-                      : 'Start Scan'),
+                  child: Text(provider.isScanning ? 'Stop Scan' : 'Start Scan'),
                 ),
               ),
               const SizedBox(width: 8),
@@ -389,8 +404,7 @@ class _OverviewScreenState extends State<OverviewScreen> {
             if (provider.discoveredDevices.isEmpty)
               const Padding(
                 padding: EdgeInsets.symmetric(vertical: 16),
-                child: Text(
-                    'No devices found yet. Press "Start Scan"',
+                child: Text('No devices found yet. Press "Start Scan"',
                     style: TextStyle(color: Colors.white54)),
               )
             else
@@ -403,7 +417,8 @@ class _OverviewScreenState extends State<OverviewScreen> {
                   rssi: device.rssi,
                   channelLabel: device.channelLabel,
                   listened: isListened,
-                  connecting: isListened && provider.isListening == false &&
+                  connecting: isListened &&
+                      provider.isListening == false &&
                       provider.selectedRemoteUID == device.uid &&
                       provider.state == TrackerState.connecting,
                   // CR-4: one action per row - Listen (tune + subscribe;
@@ -466,8 +481,7 @@ class _OverviewScreenState extends State<OverviewScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text('UID $uid',
-                  style:
-                      const TextStyle(fontSize: 12, color: Colors.white54)),
+                  style: const TextStyle(fontSize: 12, color: Colors.white54)),
               const SizedBox(height: 12),
               TextField(
                 controller: controller,
@@ -555,8 +569,8 @@ final class _DeviceRow extends StatelessWidget {
                       listened
                           ? 'listening · $channelLabel · RSSI $rssi dBm'
                           : '$channelLabel · RSSI $rssi dBm',
-                      style: const TextStyle(
-                          fontSize: 12, color: Colors.white54)),
+                      style:
+                          const TextStyle(fontSize: 12, color: Colors.white54)),
                 ],
               ),
             ),
@@ -576,4 +590,3 @@ final class _DeviceRow extends StatelessWidget {
     );
   }
 }
-

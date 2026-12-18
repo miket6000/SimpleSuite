@@ -40,6 +40,19 @@ final class TileSnapshot {
   bool get isConnected => connected;
 }
 
+/// A user-selectable unit for a tile: a stable [id] persisted in the
+/// unit store, a human-readable [label] for the chooser menu, the
+/// [symbol] rendered inline next to the value, and [format] rendering
+/// the snapshot as the value string (the dash when there is no data).
+final class TileUnitOption {
+  final String id;
+  final String label;
+  final String symbol;
+  final String? Function(TileSnapshot ctx) format;
+
+  const TileUnitOption(this.id, this.label, this.symbol, this.format);
+}
+
 /// Catalog entry for a placeable tile: key, title, unit and the value/good
 /// renderers reading a [TileSnapshot]. The list order defines the palette
 /// order. Tiles flagged `defaultTile: true` form the default layout (the
@@ -49,27 +62,85 @@ final class TileCatalog {
   final String key;
   final String title;
   final String? unit;
+
+  /// Per-snapshot unit override for tiles whose unit depends on the value
+  /// (e.g. a latitude's ° N / ° S hemisphere). When non-null it wins over
+  /// the static [unit]; the card hides the unit anyway while there is no
+  /// value, so returning null here just suppresses it.
+  final String? Function(TileSnapshot ctx)? unitOf;
+
+  /// Unit alternatives the user can pick from the tile's long-press menu
+  /// (null/empty = no choice). [value] and [unit] are the DEFAULT
+  /// rendering; [valueFor]/[unitFor] resolve the user's stored choice.
+  final List<TileUnitOption> units;
+
   final bool defaultTile;
   final String? Function(TileSnapshot ctx) value;
   final bool? Function(TileSnapshot ctx)? good;
 
   const TileCatalog(this.key, this.title, this.unit,
-      {this.defaultTile = true, required this.value, this.good});
+      {this.unitOf,
+      this.units = const [],
+      this.defaultTile = true,
+      required this.value,
+      this.good});
+
+  /// The unit to render next to the value for [ctx]: the user's chosen
+  /// unit's symbol, the per-snapshot override when one is defined, else
+  /// the static [unit].
+  String? unitFor(TileSnapshot ctx, String? unitId) =>
+      unitById(unitId)?.symbol ?? (unitOf?.call(ctx) ?? unit);
+
+  /// The value string for [ctx] in the user's chosen unit; an unknown or
+  /// stale stored id falls back to the default rendering.
+  String? valueFor(TileSnapshot ctx, String? unitId) {
+    final u = unitById(unitId);
+    return u != null ? u.format(ctx) : value(ctx);
+  }
+
+  /// The unit option with the given stored id, or null (no alternative
+  /// requested, or the stored id no longer exists in the catalog).
+  TileUnitOption? unitById(String? id) {
+    if (id == null) return null;
+    for (final u in units) {
+      if (u.id == id) return u;
+    }
+    return null;
+  }
 
   static const _noData = '—';
+
+  /// True when [value] is null or the no-data dash — the card renders the
+  /// dash alone (no inline unit) in that case.
+  static bool isNoData(String? value) => value == null || value == _noData;
 
   static const all = <TileCatalog>[
     // --- the 12 Java-parity tiles (default layout) ---
     TileCatalog('fix', 'Fix', null, value: _updateFix, good: _fixGood),
     TileCatalog('satellites', 'Satellites', null, value: _updateSatellites),
-    TileCatalog('latitude', 'Latitude', '°', value: _updateLatitude),
-    TileCatalog('longitude', 'Longitude', '°', value: _updateLongitude),
-    TileCatalog('altitude', 'Altitude', 'm', value: _updateAltitude),
-    TileCatalog('distance', 'Distance', 'm', value: _updateDistance),
+    TileCatalog('latitude', 'Latitude', '°',
+        unitOf: _latUnit, value: _updateLatitude),
+    TileCatalog('longitude', 'Longitude', '°',
+        unitOf: _lonUnit, value: _updateLongitude),
+    TileCatalog('altitude', 'Altitude', 'm', value: _updateAltitude, units: [
+      TileUnitOption('m', 'Metres', 'm', _updateAltitude),
+      TileUnitOption('ft', 'Feet', 'ft', _altFt),
+    ]),
+    TileCatalog('distance', 'Distance', 'm', value: _updateDistance, units: [
+      TileUnitOption('m', 'Metres', 'm', _updateDistance),
+      TileUnitOption('ft', 'Feet', 'ft', _distFt),
+      TileUnitOption('km', 'Kilometres', 'km', _distKm),
+      TileUnitOption('mi', 'Miles', 'mi', _distMi),
+    ]),
     TileCatalog('bearing', 'Bearing', '°', value: _updateBearing),
     TileCatalog('elevation', 'Elevation', '°', value: _updateElevation),
     TileCatalog('vertical_velocity', 'Vertical Velocity', 'm/s',
-        value: _updateVerticalVelocity),
+        value: _updateVerticalVelocity,
+        units: [
+          TileUnitOption(
+              'm/s', 'Metres/second', 'm/s', _updateVerticalVelocity),
+          TileUnitOption('ft/s', 'Feet/second', 'ft/s', _vvFtS),
+        ]),
     TileCatalog('rssi', 'RSSI', 'dBm', value: _updateRssi),
     TileCatalog('packet_age', 'Packet Age', 's',
         value: _updatePacketAge, good: _packetAgeGood),
@@ -85,11 +156,18 @@ final class TileCatalog {
     TileCatalog('local_fix', 'Local Fix', null,
         defaultTile: false, value: _updateLocalFix, good: _localFixGood),
     TileCatalog('local_latitude', 'Local Latitude', '°',
-        defaultTile: false, value: _updateLocalLatitude),
+        defaultTile: false, unitOf: _localLatUnit, value: _updateLocalLatitude),
     TileCatalog('local_longitude', 'Local Longitude', '°',
-        defaultTile: false, value: _updateLocalLongitude),
+        defaultTile: false,
+        unitOf: _localLonUnit,
+        value: _updateLocalLongitude),
     TileCatalog('local_altitude', 'Local Altitude', 'm',
-        defaultTile: false, value: _updateLocalAltitude),
+        defaultTile: false,
+        value: _updateLocalAltitude,
+        units: [
+          TileUnitOption('m', 'Metres', 'm', _updateLocalAltitude),
+          TileUnitOption('ft', 'Feet', 'ft', _localAltFt),
+        ]),
   ];
 
   static final Map<String, TileCatalog> _byKey = {
@@ -122,10 +200,17 @@ final class TileCatalog {
         : _noData;
   }
 
-  static String? _updateLatitude(TileSnapshot c) => _formatLat(c.remoteFix?.latitude);
+  static String? _updateLatitude(TileSnapshot c) =>
+      _formatCoord(c.remoteFix?.latitude);
 
   static String? _updateLongitude(TileSnapshot c) =>
-      _formatLon(c.remoteFix?.longitude);
+      _formatCoord(c.remoteFix?.longitude);
+
+  static String? _latUnit(TileSnapshot c) =>
+      _hemiUnit(c.remoteFix?.latitude, 'S', 'N');
+
+  static String? _lonUnit(TileSnapshot c) =>
+      _hemiUnit(c.remoteFix?.longitude, 'W', 'E');
 
   static String? _updateAltitude(TileSnapshot c) {
     final alt = c.remoteFix?.altitude;
@@ -137,14 +222,17 @@ final class TileCatalog {
     return d != null ? d.toStringAsFixed(0) : _noData;
   }
 
+  // the value never carries its own unit any more: the card renders
+  // spec.unitFor(snapshot) inline beside it, so duplicating ° / dBm in the
+  // value string would show the unit twice (also on Java's tiles).
   static String? _updateBearing(TileSnapshot c) {
     final b = c.telemetry?.bearing;
-    return b != null ? '${b.toStringAsFixed(0)}°' : _noData;
+    return b != null ? b.toStringAsFixed(0) : _noData;
   }
 
   static String? _updateElevation(TileSnapshot c) {
     final e = c.telemetry?.elevation;
-    return e != null ? '${e.toStringAsFixed(1)}°' : _noData;
+    return e != null ? e.toStringAsFixed(1) : _noData;
   }
 
   static String? _updateVerticalVelocity(TileSnapshot c) {
@@ -154,7 +242,7 @@ final class TileCatalog {
 
   static String? _updateRssi(TileSnapshot c) {
     final m = c.telemetry;
-    return m != null ? '${m.rssi} dBm' : _noData;
+    return m != null ? '${m.rssi}' : _noData;
   }
 
   static String? _updatePacketAge(TileSnapshot c) {
@@ -163,9 +251,7 @@ final class TileCatalog {
   }
 
   static bool? _packetAgeGood(TileSnapshot c) =>
-      c.lastPacketAge == null || c.lastPacketAge! < 10
-          ? true
-          : false;
+      c.lastPacketAge == null || c.lastPacketAge! < 10 ? true : false;
 
   static String? _updateRemoteOnline(TileSnapshot c) =>
       c.remoteOnline ? 'ONLINE' : 'OFFLINE';
@@ -174,13 +260,11 @@ final class TileCatalog {
 
   // status-bar recoveries
 
-  static String? _updateConnection(TileSnapshot c) =>
-      c.state.displayName;
+  static String? _updateConnection(TileSnapshot c) => c.state.displayName;
 
   static bool? _connectionGood(TileSnapshot c) => c.isConnected;
 
-  static String? _updateGsUid(TileSnapshot c) =>
-      c.groundStationUid ?? _noData;
+  static String? _updateGsUid(TileSnapshot c) => c.groundStationUid ?? _noData;
 
   static String? _updateRemoteUid(TileSnapshot c) =>
       c.selectedRemoteLabel ?? c.selectedRemoteUid ?? _noData;
@@ -196,25 +280,60 @@ final class TileCatalog {
       c.telemetry?.localFix?.hasFix == true;
 
   static String? _updateLocalLatitude(TileSnapshot c) =>
-      _formatLat(c.telemetry?.localFix?.latitude);
+      _formatCoord(c.telemetry?.localFix?.latitude);
 
   static String? _updateLocalLongitude(TileSnapshot c) =>
-      _formatLon(c.telemetry?.localFix?.longitude);
+      _formatCoord(c.telemetry?.localFix?.longitude);
+
+  static String? _localLatUnit(TileSnapshot c) =>
+      _hemiUnit(c.telemetry?.localFix?.latitude, 'S', 'N');
+
+  static String? _localLonUnit(TileSnapshot c) =>
+      _hemiUnit(c.telemetry?.localFix?.longitude, 'W', 'E');
 
   static String? _updateLocalAltitude(TileSnapshot c) {
     final alt = c.telemetry?.localFix?.altitude;
     return alt != null ? alt.toStringAsFixed(1) : _noData;
   }
 
-  // ------------------------------------------------------------- helpers
-
-  static String? _formatLat(double? lat) {
-    if (lat == null) return _noData;
-    return '${lat.abs().toStringAsFixed(5)}° ${lat < 0 ? 'S' : 'N'}';
+  // Unit alternatives: raw SI value → display string in the option's
+  // unit (the dash when there is no data, so the card hides the unit).
+  static String? _convert(double? v, double factor, int digits) {
+    if (v == null) return _noData;
+    return (v * factor).toStringAsFixed(digits);
   }
 
-  static String? _formatLon(double? lon) {
-    if (lon == null) return _noData;
-    return '${lon.abs().toStringAsFixed(5)}° ${lon < 0 ? 'W' : 'E'}';
+  static String? _altFt(TileSnapshot c) =>
+      _convert(c.remoteFix?.altitude, 3.28084, 0);
+
+  static String? _distFt(TileSnapshot c) =>
+      _convert(c.telemetry?.distance, 3.28084, 0);
+
+  static String? _distKm(TileSnapshot c) =>
+      _convert(c.telemetry?.distance, 0.001, 2);
+
+  static String? _distMi(TileSnapshot c) =>
+      _convert(c.telemetry?.distance, 1 / 1609.344, 2);
+
+  static String? _vvFtS(TileSnapshot c) =>
+      _convert(c.telemetry?.verticalVelocity, 3.28084, 1);
+
+  static String? _localAltFt(TileSnapshot c) =>
+      _convert(c.telemetry?.localFix?.altitude, 3.28084, 0);
+
+  // ------------------------------------------------------------- helpers
+
+  /// Signed coordinate as an unsigned 5-decimal value; the hemisphere
+  /// (° N/S/W/E) is carried by the tile's dynamic unit instead.
+  static String? _formatCoord(double? degrees) {
+    if (degrees == null) return _noData;
+    return degrees.abs().toStringAsFixed(5);
+  }
+
+  /// '° H' for the hemisphere of [degrees], or null when there is no fix
+  /// (the card hides the unit with the value anyway).
+  static String? _hemiUnit(double? degrees, String negative, String positive) {
+    if (degrees == null) return null;
+    return '° ${degrees < 0 ? negative : positive}';
   }
 }

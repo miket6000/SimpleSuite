@@ -13,6 +13,16 @@ import 'package:flutter/gestures.dart';
 ///
 /// A pointer released without significant movement (and without the drag
 /// having started) counts as a tap ([onTap]) — used for tile selection.
+///
+/// MENU MODE ([holdOpensMenu], non-edit mode only): the hold instead
+/// opens the tile's long-press menu ([onHold], e.g. the unit chooser) at
+/// the standard ~450 ms long-press cadence — deliberately longer than the
+/// 220 ms edit-mode pick-up so the two holds never feel like the same
+/// gesture. The pointer is still claimed when the hold elapses, so the
+/// page scroll cannot win and the rest of the gesture is swallowed by
+/// the (non-edit) no-op drag callbacks. Movement before the hold still
+/// rejects, so flick-scrolling a page of tiles is unchanged; in edit
+/// mode the menu is never armed and the hold remains the drag pick-up.
 typedef TileDragLocalFromGlobal = Offset Function(Offset global);
 
 class TileDragGestureRecognizer extends OneSequenceGestureRecognizer {
@@ -36,6 +46,22 @@ class TileDragGestureRecognizer extends OneSequenceGestureRecognizer {
 
   /// Converts global positions to the grid's local coordinates.
   TileDragLocalFromGlobal localFromGlobal;
+
+  /// Fired when the hold elapses AND [holdOpensMenu] is set (non-edit
+  /// mode on a tile with a long-press menu): opens the menu while the
+  /// pointer is still down. Assigned by the detector initializer like
+  /// the callbacks — constructor args go stale across rebuilds (the
+  /// recognizer instance is reused).
+  void Function(Offset globalPosition)? onHold;
+
+  /// Menu mode: the hold opens the long-press menu instead of claiming
+  /// the drag, at the [holdMenuDelay] cadence. Never set in edit mode,
+  /// where the hold must remain the drag pick-up.
+  bool holdOpensMenu = false;
+
+  /// Long-press cadence for menu mode (standard Android long-press,
+  /// deliberately longer than the 220 ms edit-mode pick-up).
+  static const Duration holdMenuDelay = Duration(milliseconds: 450);
 
   /// Called per pointer-down: false rejects the claim immediately so
   /// overlay controls (the resize grip, the remove button) keep working.
@@ -71,10 +97,11 @@ class TileDragGestureRecognizer extends OneSequenceGestureRecognizer {
     _downGlobal = event.position;
     _accepted = false;
     _moved = false;
-    if (claimOnDown || event.kind == PointerDeviceKind.mouse) {
+    if (claimOnDown ||
+        (event.kind == PointerDeviceKind.mouse && !holdOpensMenu)) {
       _claim();
     } else {
-      _holdTimer = Timer(holdDelay, _claim);
+      _holdTimer = Timer(holdOpensMenu ? holdMenuDelay : holdDelay, _claim);
     }
   }
 
@@ -84,10 +111,18 @@ class TileDragGestureRecognizer extends OneSequenceGestureRecognizer {
     if (_accepted || _pointer == null) return;
     _accepted = true;
     resolve(GestureDisposition.accepted);
-    onDragStart(DragStartDetails(
-      globalPosition: _downGlobal,
-      localPosition: localFromGlobal(_downGlobal),
-    ));
+    // Menu mode: the hold means "open the tile's menu", not "pick the
+    // tile up". Claiming closes the arena (the page scroll must not win)
+    // and the remaining drag callbacks are no-ops in non-edit mode —
+    // onDragStart is deliberately not fired: a menu open is not a drag.
+    if (holdOpensMenu) {
+      onHold?.call(_downGlobal);
+    } else {
+      onDragStart(DragStartDetails(
+        globalPosition: _downGlobal,
+        localPosition: localFromGlobal(_downGlobal),
+      ));
+    }
   }
 
   void _reject() {
