@@ -75,6 +75,9 @@ List<int> evtPairStatus(String uidHex, int status) {
 }
 
 /// spec 6.1 v2.1: [ev][ch u8][uid u32][rssi i8] — the channel comes FIRST
+List<int> evtChannelAuditDone(int freeCh) =>
+    [V2Protocol.evtChannelAuditDone, freeCh & 0xFF];
+
 List<int> evtChannelHit(int ch, String uidHex, {int rssi = 0xD8}) {
   return [
     V2Protocol.evtChannelHit,
@@ -713,7 +716,37 @@ test('v2.1 pair ack without a hit keeps the honest CH— label', () async {
   expect(provider.discoveredDevices[uidB]!.channelName, isNull);
   expect(provider.discoveredDevices[uidB]!.channelLabel, 'CH—');
   provider.dispose();
+});test('scan interleaves a CHANNEL_AUDIT sweep that finds paired trackers',
+    () async {
+  // v2.1 firmware (caps bit 4): the continuous scan alternates INQ
+  // windows with CHANNEL_AUDIT sweeps — the audit finds PAIRED
+  // trackers sitting on their preset channels (the original
+  // channel-scan behaviour, restored).
+  const uidC = '11223344';
+  final fake = makeFake(caps: 0x1B);
+  final provider = await connectProvider(fake);
+  fake.onCommand(V2Protocol.opDiscover, const [], [
+    evtDiscoveryDone(0),   // nothing on the discovery channel
+  ]);
+  fake.onCommand(V2Protocol.opChannelAudit, const [], [
+    evtChannelHit(7, uidC),                       // a PAIRED tracker on CH7
+    evtChannelAuditDone(1),
+  ]);
+
+  await provider.startScan();
+  await pumpUntil(fake,
+      () async => provider.discoveredDevices.containsKey(uidC));
+  // the sweep ran and its hit became a row WITH its channel
+  expect(provider.discoveredDevices[uidC]!.channelLabel, 'CH7');
+  expect(provider.discoveredDevices[uidC]!.pairedElsewhere, isTrue);
+  expect(provider.state, TrackerState.scanning);   // the cycle continues
+  final ops = fake.sentFrames.map((f) => f[8] & 0xFF).toList();
+  expect(ops, contains(V2Protocol.opChannelAudit));
+  // the audit DONE re-arms the discovery window (the cycle continues)
+  expect(ops, contains(V2Protocol.opDiscover));
+  provider.dispose();
 });
+
 test('clear devices detaches tracking: idle + unsubscribe + radio restore',
     () async {
   // v2.1 firmware: caps bit 4 + the chosen-channel EVT_CHANNEL_HIT the

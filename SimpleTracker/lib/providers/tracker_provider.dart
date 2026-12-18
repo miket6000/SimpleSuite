@@ -187,23 +187,32 @@ class TrackerProvider extends ChangeNotifier {
           _log.info('Discovered ${render.uid} (RSSI ${render.rssi})'));
     } else if (render is DiscoveryDoneEvent) {
       if (_discoverActive) {
-        // Continuous scan: the DISCOVER window is finite on the device,
-        // so a user-initiated scan re-arms it on every EVT_DISCOVERY_DONE
-        // and keeps merging rows until the user stops the scan or selects
-        // a tracker (both clear _discoverActive).
+        // Continuous scan: the DISCOVER window is finite on the device.
+        // With CAP_CHANNEL_AUDIT the cycle ALTERNATES: INQ window (finds
+        // unpaired trackers on the discovery channel) → CHANNEL_AUDIT
+        // (sweeps CH1..24 and finds PAIRED trackers — theirs is the
+        // original channel-scan behaviour) → INQ → …
         unawaited(_log.info(
-            'Discovery window closed: ${render.count} device(s) — '
-            'rescanning'));
-        unawaited(_continueScan());
+            'Discovery window closed: ${render.count} device(s)'));
+        if (capsHas(V2Protocol.capChannelAudit) && !_auditInFlight) {
+          unawaited(_runAuditSweep());
+        } else {
+          unawaited(_continueScan());
+        }
       } else {
         unawaited(_log.info('Discovery done: ${render.count} device(s)'));
       }
     } else if (render is ChannelHitEvent) {
       _handleChannelHit(render);
     } else if (render is ChannelAuditDoneEvent) {
-      // Standalone sweeps are not driven by this app (no CHANNEL_AUDIT
-      // UI); a DONE can only close a foreign/host-driven sweep — log it.
-      unawaited(_log.info('Channel audit done: first free CH${render.freeCh}'));
+      // The audit sweep closed (ours when the scan interleaves one in,
+      // §7.5/§4.18 — or a foreign/host-driven one): restore cadence.
+      _auditInFlight = false;
+      unawaited(_log.info(
+          'Channel audit done: first free CH${render.freeCh}'));
+      if (_discoverActive) {
+        unawaited(_continueScan());
+      }
     } else if (render is PairStatusEvent) {
       _handlePairStatus(render.uid, render.statusCode);
     } else if (render is TelemetryEvent) {
@@ -622,6 +631,35 @@ class TrackerProvider extends ChangeNotifier {
     if (!_discoverActive && isConnected) {
       if (await _gs.discoverCancel()) {
         await _log.serial('> DISCOVER_CANCEL');
+      }
+    }
+  }
+
+  bool _auditInFlight = false;
+
+  /// One CHANNEL_AUDIT sweep inside the continuous scan (cap 4): the
+  /// firmware sweeps CH1..24 and streams EVT_CHANNEL_HIT for every
+  /// tracker heard (paired ones included — this is how the scan finds
+  /// trackers sitting on their preset channels), then
+  /// EVT_CHANNEL_AUDIT_DONE re-arms the DISCOVER window via the render
+  /// path. The sweep cannot be cancelled once started (no cancel
+  /// opcode): Stop Scan takes effect when the sweep ends.
+  Future<void> _runAuditSweep() async {
+    if (!_discoverActive || !isConnected || _disposed || _auditInFlight) {
+      return;
+    }
+    _auditInFlight = true;
+    await Future<void>.delayed(Duration.zero);
+    if (!_discoverActive || !isConnected || _disposed) {
+      _auditInFlight = false;
+      return;
+    }
+    await _log.serial('> CHANNEL_AUDIT dwell=500 (paired-tracker sweep)');
+    if (!await _gs.channelAudit(dwellMs: 500)) {
+      _auditInFlight = false;
+      await _log.error('CHANNEL_AUDIT rejected');
+      if (_discoverActive) {
+        unawaited(_continueScan());   // keep the cycle alive (INQ only)
       }
     }
   }

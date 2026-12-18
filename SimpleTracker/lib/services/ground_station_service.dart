@@ -218,6 +218,24 @@ class GroundStationService {
     return rsp != null && rsp.ok;
   }
 
+  /// CHANNEL_AUDIT (§4.18, v2.1; requires caps bit 4): the firmware
+  /// sweeps CH1..CH24 itself (matched-modem listen per channel) and
+  /// streams EVT_CHANNEL_HIT for every BUSY channel heard, then
+  /// EVT_CHANNEL_AUDIT_DONE with the first free channel. Async — RSP_OK
+  /// immediately, the sweep runs for ≈ 24 × dwell + hunts (up to ~120 s
+  /// worst case). The radio is off the discovery channel for the
+  /// duration; the device restores the pre-sweep config at the end.
+  /// Args optional-carry by LEN (§4.5): 1 B = defaults, 4 B = dwell+stop.
+  Future<bool> channelAudit({int dwellMs = 500, bool stopOnFree = false}) async {
+    final payload = <int>[
+      dwellMs & 0xFF,
+      (dwellMs >> 8) & 0xFF,   // dwell_ms u16 LE (clamped 10..5000, §4.18)
+      stopOnFree ? 1 : 0,
+    ];
+    final rsp = await sendOp(V2Protocol.opChannelAudit, payload);
+    return rsp != null && rsp.ok;
+  }
+
   /// RADIO_CONFIG (§4.3): `[freq u32][sf u8][bw u8][cr u8][tx_pwr u8]`.
   /// `RSP_OK` once the radio re-entered receive on the new parameters.
   /// ⚠ The device applies the v1 'C' logic: this REWRITES the settings
