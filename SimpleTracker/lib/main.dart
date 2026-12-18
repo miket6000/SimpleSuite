@@ -11,6 +11,7 @@ import 'screens/settings_screen.dart';
 import 'screens/terminal_screen.dart';
 
 void main() {
+  WidgetsFlutterBinding.ensureInitialized();
   if (Platform.isAndroid) {
     // Full screen: the tracker UI is dense and already uses the full
     // display, so hide the system status bar and navigation buttons
