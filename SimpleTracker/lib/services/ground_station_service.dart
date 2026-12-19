@@ -36,7 +36,7 @@ class GroundStationService {
   void Function(DeviceEvent e) _eventConsumer = (_) {};
 
   GroundStationService(this.transport, this.log)
-      : session = V2Session(V2SessionTransportAdapter(transport)) {
+      : session = V2Session(V2SessionTransportAdapter(transport, log)) {
     session.onState = (s) {
       if (s == V2SessionState.disconnected) {
         _groundStationUid = null;
@@ -353,15 +353,32 @@ class GroundStationService {
 }
 
 /// Adapts the app SerialTransport to the session's narrow transport view.
+/// Also the raw-byte capture point: every TX frame is hex-dumped at the
+/// `serial` level (commands are rare — keep them visible), and every RX
+/// chunk is hex-dumped file-only (transport bursts must not flood the
+/// Serial view) so the text log carries the complete byte stream.
 class V2SessionTransportAdapter implements V2SessionTransport {
   final SerialTransport _transport;
+  final LoggingService _log;
 
-  V2SessionTransportAdapter(this._transport);
+  V2SessionTransportAdapter(this._transport, this._log);
 
   @override
-  void send(List<int> data) => _transport.send(data);
+  void send(List<int> data) {
+    unawaited(_log.serial('> TX ${data.length} B: ${v2HexDump(data)}'));
+    _transport.send(data);
+  }
 
   @override
   void onDataReceived(void Function(List<int> data) listener) =>
-      _transport.onDataReceived(listener);
+      _transport.onDataReceived((data) {
+        unawaited(
+            _log.raw('< RX ${data.length} B: ${v2HexDump(data)}'));
+        listener(data);
+      });
 }
+
+/// Uppercase hex pairs, space-separated (e.g. `A5 5A 02 01 …`).
+String v2HexDump(List<int> bytes) => bytes
+    .map((b) => (b & 0xFF).toRadixString(16).padLeft(2, '0').toUpperCase())
+    .join(' ');

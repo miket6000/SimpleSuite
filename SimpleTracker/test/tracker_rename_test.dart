@@ -5,38 +5,42 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gps_tracker/models/app_state.dart';
 import 'package:gps_tracker/models/lora_config.dart';
-import 'package:gps_tracker/providers/tracker_name_store.dart';
+import 'package:gps_tracker/models/tracker_record.dart';
 import 'package:gps_tracker/providers/tracker_provider.dart';
+import 'package:gps_tracker/providers/tracker_registry.dart';
+import 'package:gps_tracker/providers/tracker_registry_store.dart';
 import 'package:gps_tracker/screens/overview_screen.dart';
 import 'package:gps_tracker/ui/tile_catalog.dart';
 import 'package:provider/provider.dart';
 
 /// In-memory store for the widget test: real dart:io completions are not
 /// delivered inside testWidgets' fake-async zone. Persistence itself is
-/// covered by the plain store/provider tests.
-final class _MemoryNameStore extends TrackerNameStore {
-  Map<String, String> names = {};
+/// covered by the plain store/registry tests.
+final class _MemoryRegistryStore extends TrackerRegistryStore {
+  _MemoryRegistryStore()
+      : super(fileFactory: () async => File('unused-tracker-registry.json'));
 
-  _MemoryNameStore()
-      : super(fileFactory: () async => File('unused-tracker-names.properties'));
-
-  @override
-  Future<Map<String, String>> load() async => Map<String, String>.from(names);
+  List<TrackerRecord> saved = [];
 
   @override
-  Future<void> save(Map<String, String> values) async {
-    names = Map<String, String>.from(values);
+  Future<TrackerLoadResult> load() async => TrackerLoadResult({
+        for (final record in saved) record.uid: record,
+      });
+
+  @override
+  Future<void> save(Iterable<TrackerRecord> records) async {
+    saved = List<TrackerRecord>.of(records);
   }
 }
 
 /// Store whose startup load completes only after [release] — lets a test
 /// land a rename while the load is still pending.
-final class _GatedNameStore extends TrackerNameStore {
-  _GatedNameStore(this._initial)
-      : super(fileFactory: () async => File('gated-tracker-names.properties'));
+final class _GatedRegistryStore extends TrackerRegistryStore {
+  _GatedRegistryStore(this._initial)
+      : super(fileFactory: () async => File('gated-tracker-registry.json'));
 
-  final Map<String, String> _initial;
-  final Map<String, String> saved = {};
+  final Map<String, TrackerRecord> _initial;
+  List<TrackerRecord> saved = [];
   Completer<void>? _gate = Completer<void>();
 
   void release() {
@@ -45,30 +49,31 @@ final class _GatedNameStore extends TrackerNameStore {
   }
 
   @override
-  Future<Map<String, String>> load() async {
+  Future<TrackerLoadResult> load() async {
     if (_gate != null) await _gate!.future;
-    return Map<String, String>.from(_initial);
+    return TrackerLoadResult(Map<String, TrackerRecord>.of(_initial));
   }
 
   @override
-  Future<void> save(Map<String, String> values) async {
-    saved
-      ..clear()
-      ..addAll(values);
+  Future<void> save(Iterable<TrackerRecord> records) async {
+    saved = List<TrackerRecord>.of(records);
   }
 }
 
 /// Test provider that exposes a fixed discovered-device list without
 /// driving a scripted serial device — the rename UI only needs the rows.
 final class _ListedDevicesProvider extends TrackerProvider {
-  _ListedDevicesProvider(this._devices, {required TrackerNameStore store})
-      : super(trackerNameStore: store);
+  _ListedDevicesProvider(this._devices, {required TrackerRegistry registry})
+      : super(trackerRegistry: registry);
 
   final Map<String, DiscoveredDevice> _devices;
 
   @override
   Map<String, DiscoveredDevice> get discoveredDevices => _devices;
 }
+
+TrackerRegistry _registryOn(TrackerRegistryStore store) =>
+    TrackerRegistry(store: store);
 
 Future<void> _waitFor(bool Function() ready) async {
   final deadline = DateTime.now().add(const Duration(seconds: 2));
@@ -79,13 +84,15 @@ Future<void> _waitFor(bool Function() ready) async {
 
 void main() {
   late Directory dir;
-  late TrackerNameStore store;
+  late TrackerRegistryStore store;
+  late TrackerRegistry registry;
 
   setUp(() async {
     dir = await Directory.systemTemp.createTemp('tracker-rename');
-    store = TrackerNameStore(
-      fileFactory: () async => File('${dir.path}/tracker-names.properties'),
+    store = TrackerRegistryStore(
+      fileFactory: () async => File('${dir.path}/tracker-registry.json'),
     );
+    registry = _registryOn(store);
   });
 
   tearDown(() async {
@@ -94,7 +101,7 @@ void main() {
 
   test('display falls back to uid; names survive a provider restart', () async {
     const uid = 'ecceb7e8';
-    final provider = TrackerProvider(trackerNameStore: store);
+    final provider = TrackerProvider(trackerRegistry: registry);
     addTearDown(provider.dispose);
 
     expect(provider.trackerNameFor(uid), isNull);
@@ -104,9 +111,12 @@ void main() {
     await provider.setTrackerName(uid, '  Rocket A  ');
     expect(provider.trackerNameFor(uid), 'Rocket A');
     expect(provider.displayNameFor(uid), 'Rocket A');
-    expect((await store.load())[uid], 'Rocket A');
+    await registry.flush();
+    final persisted = (await store.load()).records;
+    expect(persisted[uid]?.name, 'Rocket A');
 
-    final restarted = TrackerProvider(trackerNameStore: store);
+    final restarted = TrackerProvider(
+        trackerRegistry: _registryOn(store));
     addTearDown(restarted.dispose);
     await _waitFor(() => restarted.displayNameFor(uid) == 'Rocket A');
     expect(restarted.trackerNameFor(uid), 'Rocket A');
@@ -115,7 +125,7 @@ void main() {
   });
 
   test('an empty name clears the label', () async {
-    final provider = TrackerProvider(trackerNameStore: store);
+    final provider = TrackerProvider(trackerRegistry: registry);
     addTearDown(provider.dispose);
 
     await provider.setTrackerName('aaaaaaaa', 'Alpha');
@@ -124,26 +134,31 @@ void main() {
 
     expect(provider.trackerNameFor('aaaaaaaa'), isNull);
     expect(provider.displayNameFor('aaaaaaaa'), 'aaaaaaaa');
-    expect(await store.load(), isEmpty);
+    await registry.flush();
+    // The record stays (its other facts are kept); the name does not.
+    expect((await store.load()).records['aaaaaaaa']?.name, isNull);
   });
 
   test('a rename during the startup load does not drop other names', () async {
-    final gated = _GatedNameStore({'bbbbbbbb': 'Bravo'});
-    final provider = TrackerProvider(trackerNameStore: gated);
+    final gated = _GatedRegistryStore({
+      'bbbbbbbb': TrackerRecord(uid: 'bbbbbbbb', name: 'Bravo'),
+    });
+    final provider = TrackerProvider(trackerRegistry: _registryOn(gated));
     addTearDown(provider.dispose);
 
-    // The rename lands while the load is still gated: it must queue
-    // behind the load, not race it (otherwise the load is skipped and
-    // 'bbbbbbbb' never makes it into memory or the file).
-    final rename = provider.setTrackerName('aaaaaaaa', 'Alpha');
+    // The rename lands while the load is still gated: it must not be
+    // clobbered when the load lands, and the load's other names must
+    // arrive too (the registry merges instead of replacing).
+    await provider.setTrackerName('aaaaaaaa', 'Alpha');
     await Future<void>.delayed(const Duration(milliseconds: 50));
     gated.release();
-    await rename;
+    await _waitFor(() => provider.displayNameFor('bbbbbbbb') == 'Bravo');
 
     expect(provider.displayNameFor('aaaaaaaa'), 'Alpha');
     expect(provider.displayNameFor('bbbbbbbb'), 'Bravo');
-    expect(gated.saved['aaaaaaaa'], 'Alpha');
-    expect(gated.saved['bbbbbbbb'], 'Bravo');
+    final saved = {for (final r in gated.saved) r.uid: r.name};
+    expect(saved['aaaaaaaa'], 'Alpha');
+    expect(saved['bbbbbbbb'], 'Bravo');
   });
 
   test('Remote UID tile prefers the assigned name', () {
@@ -167,10 +182,11 @@ void main() {
   testWidgets('long press opens a menu with Rename first, then renames',
       (tester) async {
     const uid = 'ecceb7e8';
-    final memoryStore = _MemoryNameStore();
+    final memoryStore = _MemoryRegistryStore();
+    final registry = _registryOn(memoryStore);
     final provider = _ListedDevicesProvider(
       {uid: DiscoveredDevice(uid: uid, rssi: -70)},
-      store: memoryStore,
+      registry: registry,
     );
     addTearDown(provider.dispose);
 
@@ -203,6 +219,7 @@ void main() {
     expect(provider.trackerNameFor(uid), 'Rocket A');
     expect(find.text('Rocket A'), findsOneWidget);
     expect(find.text(uid), findsNothing);
-    expect(memoryStore.names[uid], 'Rocket A');
+    await registry.flush();
+    expect(memoryStore.saved.firstWhere((r) => r.uid == uid).name, 'Rocket A');
   });
 }

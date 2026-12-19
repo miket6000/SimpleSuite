@@ -34,7 +34,17 @@ class LogEntry {
 /// Structured logging service with severity levels, file persistence,
 /// and a fixed-size in-memory ring buffer for the terminal UI.
 class LoggingService {
+  /// Injectable file seam for tests; null → the platform log directory.
+  LoggingService({Future<File> Function()? fileFactory})
+      : _fileFactory = fileFactory;
+  final Future<File> Function()? _fileFactory;
+
   File? _logFile;
+
+  /// The filename stamp generated at init, shared with the paired
+  /// flight CSV so one session's files group together.
+  String? _sessionStamp;
+  String? get sessionStamp => _sessionStamp;
 
   /// Serialises file writes so concurrent _append calls don't interleave.
   Future<void> _writeChain = Future.value();
@@ -54,9 +64,11 @@ class LoggingService {
   VoidCallback? onNewEntry;
 
   Future<void> init() async {
-    final directory = await _getLogDirectory();
     final timestamp = _generateFileTimestamp();
-    final file = File('${directory.path}/tracker_$timestamp.log');
+    _sessionStamp = timestamp;
+    final file = _fileFactory != null
+        ? await _fileFactory()
+        : File('${(await _getLogDirectory()).path}/tracker_$timestamp.log');
 
     if (!await file.exists()) {
       await file.create(recursive: true);
@@ -94,6 +106,13 @@ class LoggingService {
   Future<void> state(String from, String to) =>
       _append(LogLevel.info, 'STATE: $from → $to');
 
+  /// File-only serial capture (raw RX hex): appended to the log file but
+  /// never pushed to the ring buffer or the on-screen Serial view — a
+  /// burst of transport chunks must not flood the UI. The full byte
+  /// stream is still captured in the file for post-hoc analysis.
+  Future<void> raw(String message) =>
+      _append(LogLevel.serial, message, toBuffer: false);
+
   // ---------------------------------------------------------------------------
   // Legacy compatibility
   // ---------------------------------------------------------------------------
@@ -105,21 +124,25 @@ class LoggingService {
   // Core
   // ---------------------------------------------------------------------------
 
-  Future<void> _append(LogLevel level, String message) async {
+  Future<void> _append(LogLevel level, String message,
+      {bool toBuffer = true}) async {
     final entry = LogEntry(
       timestamp: DateTime.now(),
       level: level,
       message: message,
     );
 
-    // Ring buffer: drop oldest when full
-    if (_buffer.length >= maxBufferSize) {
-      _buffer.removeFirst();
-    }
-    _buffer.add(entry);
+    // Ring buffer: drop oldest when full. File-only entries (raw RX hex)
+    // skip the buffer and the UI notification entirely.
+    if (toBuffer) {
+      if (_buffer.length >= maxBufferSize) {
+        _buffer.removeFirst();
+      }
+      _buffer.add(entry);
 
-    // Notify UI
-    onNewEntry?.call();
+      // Notify UI
+      onNewEntry?.call();
+    }
 
     // Serialise file writes through a future chain so concurrent calls
     // cannot interleave their output on the same line. Fire-and-forget
@@ -147,6 +170,9 @@ class LoggingService {
       await _logFile!.writeAsString('');
     }
   }
+
+  /// Wait for all queued writes to reach disk (tests, diagnostics).
+  Future<void> flush() => _writeChain;
 
   String? get currentLogPath => _logFile?.path;
 }

@@ -11,12 +11,13 @@ import '../models/app_state.dart';
 import '../models/lora_config.dart';
 import '../models/setting.dart';
 import '../models/telemetry_model.dart';
+import '../services/flight_log_service.dart';
 import '../services/ground_station_service.dart';
 import '../services/logging_service.dart';
 import '../services/serial_transport.dart';
 import '../services/settings_service.dart';
 import 'listen_target_store.dart';
-import 'tracker_name_store.dart';
+import 'tracker_registry.dart';
 
 /// Central application state machine (Java `TrackerProvider` parity):
 /// owns the [TrackerState], delegates all serial work to the V2
@@ -45,13 +46,11 @@ class TrackerProvider extends ChangeNotifier {
   // Services
   final LoggingService _log;
   late final GroundStationService _gs;
+  late final FlightLogService _flight;
   late final V2SettingsService _settings;
   final TelemetryTracker _tracker = TelemetryTracker();
   final ListenTargetStore _listenTarget = ListenTargetStore();
-  final TrackerNameStore _trackerNameStore;
-  final Map<String, String> _trackerNames = {};
-  Future<void>? _trackerNamesLoad;
-  Future<void> _nameMutationTail = Future<void>.value();
+  final TrackerRegistry _trackerRegistry;
 
   // State
   TrackerState _state = TrackerState.disconnected;
@@ -83,10 +82,17 @@ class TrackerProvider extends ChangeNotifier {
 
   /// §5.4 host pair budget: EVT_PAIR_STATUS ≤ 8 s pre-v2.1; with
   /// CAP_CHANNEL_AUDIT the pre-pair sweep can visit all 24 channels at
-  /// its firmware-fixed 2500 ms dwell before the ≤ 8 s handshake, so the
-  /// budget is 24 × 2500 + 8000 = 68000 ms. Without cap 4 the v2.0
-  /// behaviour (pair against the current settings) keeps the 8 s budget.
-  static const int _pairBudgetCap4Ms = 24 * 2500 + 8000;
+  /// its firmware-fixed 2500 ms dwell before the ≤ 8 s handshake. A BUSY
+  /// channel additionally runs the uid hunt for up to one TX period +
+  /// margin (V2_AUDIT_HUNT_EXTRA_MS = 2200 — spec §5.4/Appendix F put the
+  /// worst case at ≈ 24 × 4.7 + 8 ≈ 120 s), so the budget is
+  /// 24 × (2500 + 2200) + 8000 + 2000 = 122800 ms (2 s margin). Giving up
+  /// earlier would unsubscribe while the firmware sweep is still running
+  /// — and the pair would then complete unseen (the lost-pair dead end).
+  /// Without cap 4
+  /// the v2.0 behaviour (pair against the current settings) keeps the
+  /// 8 s budget.
+  static const int _pairBudgetCap4Ms = 24 * (2500 + 2200) + 8000 + 2000;
   static const int _pairBudgetMs = 8000;
 
   // §9.1 preset params for a listen-only tune (the same grid the
@@ -103,9 +109,10 @@ class TrackerProvider extends ChangeNotifier {
   @visibleForTesting
   Duration? pairBudgetOverride;
 
-  TrackerProvider({SerialTransport? transport, TrackerNameStore? trackerNameStore})
+  TrackerProvider({SerialTransport? transport, TrackerRegistry? trackerRegistry})
       : _log = LoggingService(),
-        _trackerNameStore = trackerNameStore ?? TrackerNameStore() {
+        _trackerRegistry = trackerRegistry ?? TrackerRegistry() {
+    _flight = FlightLogService(_log);
     _gs = GroundStationService(transport ?? PlatformSerialTransport(), _log);
     _gs.wireTransportEvents();
     _settings = V2SettingsService(_gs, _log);
@@ -121,13 +128,15 @@ class TrackerProvider extends ChangeNotifier {
       } catch (e) {
         debugPrint('Log init failed: $e');
       }
+      try {
+        // Pairs the flight CSV with the text log's filename stamp; a
+        // failure here must not take the provider down either.
+        await _flight.init(sessionStamp: _log.sessionStamp);
+      } catch (e) {
+        debugPrint('Flight log init failed: $e');
+      }
       if (!_disposed) notifyListeners();
     }());
-
-    // Names are app-local labels: load best-effort and repaint once they
-    // arrive. Until then the UI falls back to the raw uid. Keep the future
-    // so a rename queues behind the load instead of racing it.
-    _trackerNamesLoad = _loadTrackerNames();
 
     _startPortScanner();
     _startUiRefreshTimer();
@@ -174,15 +183,20 @@ class TrackerProvider extends ChangeNotifier {
       Map.unmodifiable(_discoveredDevices);
   String? get selectedRemoteUID => _selectedRemoteUID;
 
+  /// The durable registry of every tracker seen (uid, name, channel,
+  /// last seen, last position) — owned here, listened to directly by the
+  /// widgets that render it (the map's last-known markers and fallback
+  /// view).
+  TrackerRegistry get registry => _trackerRegistry;
+
   /// The user-assigned name for [uid], or null when it has no name.
-  String? trackerNameFor(String? uid) =>
-      uid == null ? null : _trackerNames[uid];
+  String? trackerNameFor(String? uid) => _trackerRegistry.nameFor(uid);
 
   /// What the UI shows for a tracker: its assigned name, else its uid.
   /// Null only when there is no tracker to label.
   String? displayNameFor(String? uid) {
     if (uid == null || uid.isEmpty) return null;
-    return _trackerNames[uid] ?? uid;
+    return _trackerRegistry.nameFor(uid) ?? uid;
   }
 
   TelemetryModel? get telemetry => _tracker.telemetry;
@@ -197,6 +211,9 @@ class TrackerProvider extends ChangeNotifier {
 
   List<String> get logs => _log.log;
   String? get logFilePath => _log.currentLogPath;
+
+  /// The paired CSV flight log (every fix + every RSSI observation).
+  String? get flightLogPath => _flight.currentLogPath;
   Map<String, Setting> get settings => _settings.settings;
 
   // ---------------------------------------------------------------------------
@@ -207,6 +224,9 @@ class TrackerProvider extends ChangeNotifier {
     if (_disposed) return;
     // One malformed event must not kill the state task.
     try {
+      // Flight capture runs BEFORE the render's selection filtering so
+      // the CSV records every tracker heard, not just the selected one.
+      _flight.captureEvent(event.event, groundStationUid: _gs.groundStationUid);
       _renderEvent(event.event);
     } catch (e) {
       unawaited(_log.error('Event render failed: $e'));
@@ -243,6 +263,15 @@ class TrackerProvider extends ChangeNotifier {
       // The audit sweep closed (ours when the scan interleaves one in,
       // §7.5/§4.18 — or a foreign/host-driven one): restore cadence.
       _auditInFlight = false;
+      if (_pairRecoveryActive) {
+        // The recovery sweep ended without hearing the pair target — the
+        // tracker is unpaired on the discovery channel, off-air, or on
+        // hardware that answers INQ anyway. Give up cleanly.
+        unawaited(_log.warning('Lost-pair recovery: $_pairRecoveryUid not '
+            'heard on any preset channel'));
+        _pairRecoveryActive = false;
+        _pairRecoveryUid = null;
+      }
       unawaited(_log.info(
           'Channel audit done: first free CH${render.freeCh}'));
       if (_discoverActive) {
@@ -256,6 +285,10 @@ class TrackerProvider extends ChangeNotifier {
       // must not flip tiles or "confirm" an unrelated pair
       if (render.uid == _selectedRemoteUID) {
         _tracker.updateRemote(render.fix, render.rssi, render.uid);
+        // Registry: every packet is a sighting; a fix with a real
+        // position also refreshes the last known location (CR-3: the
+        // position rides every compact frame, ~1 Hz).
+        _trackerRegistry.observeFix(render.uid, render.fix);
         if (_state == TrackerState.connecting && _pairWatchdog != null) {
           // CR-4: first telemetry confirms the (invisible) pair even
           // without EVT_PAIR_STATUS -> the app is listening
@@ -264,7 +297,14 @@ class TrackerProvider extends ChangeNotifier {
         }
       }
     } else if (render is LocalFixEvent) {
-      // EVT_LOCAL_FIX decodes to a bare GpsFix (wrapped for typing)
+      // EVT_LOCAL_FIX decodes to a bare GpsFix (wrapped for typing) —
+      // it is the ground station's own position: register it under the
+      // HELLO uid so the GS keeps a last-known place on the map too.
+      final gsUid = _gs.groundStationUid;
+      if (gsUid != null) {
+        _trackerRegistry.observeFix(gsUid, render.fix,
+            isGroundStation: true);
+      }
       _tracker.setLocalFix(render.fix);
     } else if (render is VoltageEvent) {
       unawaited(_log.info('Battery ${render.uid}: ${render.mv} mV '
@@ -297,6 +337,9 @@ class TrackerProvider extends ChangeNotifier {
           '${budget.inMilliseconds} ms (§5.4 budget) — giving up'));
       _transition(TrackerState.idle);
       unawaited(_gs.unsubscribe(uid));
+      // No PAIR_STATUS at all — the pair may still have completed (e.g. a
+      // lost ACKED event). Sweep for the tracker before giving up on it.
+      unawaited(_recoverLostPair(uid));
     });
   }
 
@@ -326,7 +369,12 @@ class TrackerProvider extends ChangeNotifier {
           'Channel hit CH${e.ch} (no uid, RSSI ${e.rssi}) — channel busy'));
       return;
     }
-    final isOurPair = e.uid == _selectedRemoteUID && isListening;
+    // The registry records every uid heard on a channel — including
+    // trackers paired to another ground station — so they stay listable
+    // and mappable after the sweep ends.
+    _trackerRegistry.observeSeen(e.uid, channel: e.ch);
+    final isOurPair = (e.uid == _selectedRemoteUID && isListening) ||
+        (_pairRecoveryActive && e.uid == _pairRecoveryUid);
     final next = Map<String, DiscoveredDevice>.of(_discoveredDevices);
     final existing = next[e.uid];
     if (existing != null) {
@@ -351,6 +399,13 @@ class TrackerProvider extends ChangeNotifier {
     unawaited(_log.info(
         'Channel hit CH${e.ch} ${e.uid} (RSSI ${e.rssi})'
         '${isOurPair ? " — chosen for our pair" : " — paired elsewhere"}'));
+    if (_pairRecoveryActive && e.uid == _pairRecoveryUid) {
+      // The lost pair is alive on CHn — attach listen-only now. The
+      // attach's RADIO_CONFIG preempts the rest of the sweep device-side
+      // (CR-4 abort restores the pre-sweep config), so no AUDIT_DONE will
+      // fire for it and _completePairRecovery clears _auditInFlight.
+      unawaited(_completePairRecovery(next[e.uid]!));
+    }
   }
 
   void _handlePairStatus(String uid, int statusCode) {
@@ -383,6 +438,12 @@ class TrackerProvider extends ChangeNotifier {
           // (§6.1 case b) just before this event; if that hit was lost
           // the label stays unknown ('CH—') — no fabricated derivation.
         }
+        // The registry's channel came from the audit hit when cap 4
+        // delivered it; the old-firmware fallback derives it from the
+        // pair label here. A parse failure (off-grid label) records no
+        // channel rather than an invented one.
+        _trackerRegistry.observeSeen(
+            uid, channel: d != null ? _presetChannelOf(d) : null);
         _reservedChannels[_nextChannelIndex % 24] = uid;
         _nextChannelIndex++;
         _transition(TrackerState.listening);
@@ -392,6 +453,9 @@ class TrackerProvider extends ChangeNotifier {
         if (_state == TrackerState.connecting) {
           _transition(TrackerState.idle);
         }
+        // The tracker may still have paired (lost PAIR_ACK): sweep the
+        // grid for its telemetry and attach listen-only when heard.
+        unawaited(_recoverLostPair(uid));
       case PairStatus.rejected:
         unawaited(_log.warning('Pair rejected for $uid'));
         if (_state == TrackerState.connecting) {
@@ -541,6 +605,11 @@ class TrackerProvider extends ChangeNotifier {
   void _handleDisconnection() {
     _connectInProgress = false;
     _discoverActive = false;
+    // A disconnect kills the port: a pending sweep can never report DONE,
+    // so its in-flight bookkeeping must not survive into the next session.
+    _auditInFlight = false;
+    _pairRecoveryActive = false;
+    _pairRecoveryUid = null;
     _tracker.resetRemoteTracking();
     _transition(TrackerState.disconnected);
   }
@@ -608,6 +677,7 @@ class TrackerProvider extends ChangeNotifier {
   }
 
   void _mergeDevice(String uid, int rssi) {
+    _trackerRegistry.observeSeen(uid);
     final next = Map<String, DiscoveredDevice>.of(_discoveredDevices);
     final existing = next[uid];
     if (existing != null) {
@@ -628,7 +698,9 @@ class TrackerProvider extends ChangeNotifier {
     // discovery channel on EVT_CHANNEL_AUDIT_DONE — before broadcasting
     // DISCOVER onto whatever channel the sweep happens to be tuning.
     // Bounded: a missing/stuck audit-done must not wedge Start Scan.
-    final auditWaitDeadline = DateTime.now().add(const Duration(seconds: 15));
+    // The bound must cover a FULL sweep: 24 × 1 s dwell + up to 2.2 s uid
+    // hunt per busy channel (≈ 40+ s with ambient ISM hits).
+    final auditWaitDeadline = DateTime.now().add(const Duration(seconds: 50));
     while (_auditInFlight && isConnected && !_disposed && _discoverActive) {
       if (DateTime.now().isAfter(auditWaitDeadline)) {
         await _log.warning('CHANNEL_AUDIT still in flight; proceeding');
@@ -645,6 +717,15 @@ class TrackerProvider extends ChangeNotifier {
     // DISCOVER broadcasts on the discovery channel — leave a passive
     // listen first if one is active (the foreign row goes stale cleanly).
     await _detachListenOnly();
+    // The radio may ALSO have been left on a foreign channel by a
+    // PREVIOUS session: a force-stop while listen-tuned leaves the
+    // device-side radio wherever it was, and a cold-started app has no
+    // session knowledge of that tune. Every INQ would then broadcast
+    // into a channel where no unpaired tracker listens (paired trackers
+    // are still found — the audit sweep tunes per channel — so the
+    // symptom is silently missing INQ-only responders). Re-tune to the
+    // discovery channel unconditionally before the first INQ.
+    await _restoreDiscoveryRadio();
     _discoveredDevices = {};
     _transition(TrackerState.scanning);
     await _log.serial('> DISCOVER window=6000');
@@ -711,6 +792,17 @@ class TrackerProvider extends ChangeNotifier {
 
   bool _auditInFlight = false;
 
+  /// Lost-pair recovery (the PAIR_ACK-dead-end fix): after a pair TIMEOUT
+  /// the tracker may still have completed the handshake — it commits on
+  /// PAIR_CMD receipt while the ground station commits on the ACK, so a
+  /// lost ACK leaves it paired on its chosen preset channel, transmitting
+  /// there every fix and deaf to discovery (paired trackers never answer
+  /// INQ). The recovery sweeps the preset grid hunting that telemetry; a
+  /// hit for the pair target attaches listen-only. One attempt per failed
+  /// pair — a miss leaves the row for the normal flows.
+  bool _pairRecoveryActive = false;
+  String? _pairRecoveryUid;
+
   /// One CHANNEL_AUDIT sweep inside the continuous scan (cap 4): the
   /// firmware sweeps CH1..24 and streams EVT_CHANNEL_HIT for every
   /// tracker heard (paired ones included — this is how the scan finds
@@ -718,6 +810,15 @@ class TrackerProvider extends ChangeNotifier {
   /// EVT_CHANNEL_AUDIT_DONE re-arms the DISCOVER window via the render
   /// path. The sweep cannot be cancelled once started (no cancel
   /// opcode): Stop Scan takes effect when the sweep ends.
+  ///
+  /// dwell=1000 is the §4.18 default and is NOT a tuning nicety: tracker
+  /// telemetry bursts are GPS-locked to UTC whole seconds (1 Hz, ~0.5 s
+  /// airtime), so the 500 ms window has a blind band — a visit arriving
+  /// MID-BURST reads hot-hot samples (no energy contrast), opens RX after
+  /// the preamble (un-decodable) and starts CAD after the burst ends, so
+  /// the channel reads FREE despite a full-strength transmitter. At
+  /// 1000 ms the window always contains a burst onset (measured: 500 ms
+  /// caught 2/4 sweeps with back-to-back misses, 1000 ms caught 3/3).
   Future<void> _runAuditSweep() async {
     if (!_discoverActive || !isConnected || _disposed || _auditInFlight) {
       return;
@@ -728,13 +829,60 @@ class TrackerProvider extends ChangeNotifier {
       _auditInFlight = false;
       return;
     }
-    await _log.serial('> CHANNEL_AUDIT dwell=500 (paired-tracker sweep)');
-    if (!await _gs.channelAudit(dwellMs: 500)) {
+    await _log.serial('> CHANNEL_AUDIT dwell=1000 (paired-tracker sweep)');
+    if (!await _gs.channelAudit(dwellMs: 1000)) {
       _auditInFlight = false;
       await _log.error('CHANNEL_AUDIT rejected');
       if (_discoverActive) {
         unawaited(_continueScan());   // keep the cycle alive (INQ only)
       }
+    }
+  }
+
+  /// Lost-pair recovery sweep (see the field docs above). Standalone
+  /// CHANNEL_AUDIT at the §4.18 default dwell; the EVT_CHANNEL_HIT for
+  /// the pair target completes it via [_completePairRecovery],
+  /// EVT_CHANNEL_AUDIT_DONE without one gives up (handled in the render
+  /// path). Rejected (RADIO_BUSY — e.g. a pre-pair sweep still running
+  /// past the watchdog budget) simply cancels the attempt.
+  Future<void> _recoverLostPair(String uid) async {
+    if (_disposed || !isConnected || _auditInFlight) return;
+    // v2.1-only: the recovery hunts the §9.1 preset grid; old firmware
+    // has no CHANNEL_AUDIT (the attempt would be NOT_SUPPORTED noise).
+    if (!capsHas(V2Protocol.capChannelAudit)) return;
+    _pairRecoveryActive = true;
+    _pairRecoveryUid = uid;
+    _auditInFlight = true;
+    await Future<void>.delayed(Duration.zero);
+    if (_disposed || !isConnected || !_pairRecoveryActive) {
+      _auditInFlight = false;
+      return;
+    }
+    unawaited(_log.serial(
+        '> CHANNEL_AUDIT dwell=1000 (lost-pair recovery for $uid)'));
+    if (!await _gs.channelAudit(dwellMs: 1000)) {
+      _auditInFlight = false;
+      _pairRecoveryActive = false;
+      _pairRecoveryUid = null;
+      await _log.error('CHANNEL_AUDIT rejected (lost-pair recovery)');
+    }
+  }
+
+  /// The recovery sweep heard the lost pair's own uid on its channel: the
+  /// handshake DID complete on the air. Attach listen-only (tune +
+  /// SUBSCRIBE flags=0 — no second pair attempt; the tracker is paired
+  /// and no longer listens on the discovery channel).
+  Future<void> _completePairRecovery(DiscoveredDevice device) async {
+    final uid = _pairRecoveryUid;
+    _auditInFlight = false;
+    _pairRecoveryActive = false;
+    _pairRecoveryUid = null;
+    unawaited(_log.info('Lost pair recovered: $uid is alive on '
+        '${device.channelName} — attaching listen-only'));
+    _selectedRemoteUID = device.uid;
+    await _attachListenOnly(device);
+    if (_state == TrackerState.listening) {
+      _persistListenTarget();
     }
   }
 
@@ -805,6 +953,8 @@ class TrackerProvider extends ChangeNotifier {
     }
     _selectedRemoteUID = null;
     _cancelPairWatchdog();
+    _pairRecoveryActive = false;
+    _pairRecoveryUid = null;
     _tracker.resetRemoteTracking();
     _clearListenTarget();
     if (_state == TrackerState.listening ||
@@ -828,6 +978,15 @@ class TrackerProvider extends ChangeNotifier {
     notifyListeners();
 
     if (uid != null && isConnected) {
+      // A user tap cancels any pending lost-pair recovery — the user chose
+      // a different target.
+      _pairRecoveryActive = false;
+      _pairRecoveryUid = null;
+      // Both tap flows start with a radio-mutating command (RADIO_CONFIG
+      // for a known channel, SUBSCRIBE for a pair) — CR-4 makes those
+      // ABORT an in-flight sweep device-side, so no AUDIT_DONE will ever
+      // fire for it and the in-flight bookkeeping must be dropped here.
+      _auditInFlight = false;
       if (_discoverActive) {
         // Selecting a tracker ends the scan: cancel the device-side
         // window first so the continuous rescan cannot fire a fresh
@@ -963,39 +1122,13 @@ class TrackerProvider extends ChangeNotifier {
   // Tracker names (app-local labels; the uid is never changed)
   // ---------------------------------------------------------------------------
 
-  Future<void> _loadTrackerNames() async {
-    final names = await _trackerNameStore.load();
-    if (_disposed) return;
-    _trackerNames
-      ..clear()
-      ..addAll(names);
-    if (names.isNotEmpty) notifyListeners();
-  }
-
-  /// Name or rename a tracker. An empty [name] clears the label so the
-  /// row/marker falls back to the uid again.
-  ///
-  /// Serialised through [_nameMutationTail] and queued behind the startup
-  /// load: a load finishing mid-rename must not discard names for other
-  /// trackers, and overlapping saves must not interleave.
-  Future<void> setTrackerName(String uid, String name) {
-    final next = _nameMutationTail.then((_) => _applyTrackerName(uid, name));
-    _nameMutationTail = next.catchError((_) {});
-    return next;
-  }
-
-  Future<void> _applyTrackerName(String uid, String name) async {
-    if (uid.isEmpty) return;
-    await _trackerNamesLoad;
-    if (_disposed) return;
-    final trimmed = name.trim();
-    if (trimmed.isEmpty) {
-      _trackerNames.remove(uid);
-    } else {
-      _trackerNames[uid] = trimmed;
-    }
+  /// Name or rename a tracker — a pass-through to the registry. An empty
+  /// [name] clears the label so the row/marker falls back to the uid.
+  /// The provider also notifies: consumers that only rebuild on provider
+  /// ticks must not depend on the 1 Hz refresh timer for a rename.
+  Future<void> setTrackerName(String uid, String name) async {
+    _trackerRegistry.setName(uid, name);
     notifyListeners();
-    await _trackerNameStore.save(Map<String, String>.from(_trackerNames));
   }
 
   // ---------------------------------------------------------------------------
@@ -1025,6 +1158,7 @@ class TrackerProvider extends ChangeNotifier {
     _uiRefreshTimer?.cancel();
     _cancelPairWatchdog();
     _gs.dispose();
+    _trackerRegistry.dispose();
     super.dispose();
   }
 }

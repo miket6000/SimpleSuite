@@ -89,8 +89,18 @@ class TerminalScreenState extends State<TerminalScreen> {
           SizedBox(height: 16),
           Row(children: [
             Expanded(
-              child: SelectableText(
-                (logFile != null) ? "See logfile at $logFile" : "Initializing log",
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SelectableText(
+                    (logFile != null)
+                        ? "See logfile at $logFile"
+                        : "Initializing log",
+                  ),
+                  // The paired CSV recorder (fixes + RSSI for plotting).
+                  if (provider.flightLogPath != null)
+                    SelectableText("Flight log: ${provider.flightLogPath}"),
+                ],
               ),
             ),
             TextButton(

@@ -8,11 +8,10 @@ import 'package:path_provider/path_provider.dart';
 /// long-press menu and remembered across sessions.
 ///
 /// Both columns are simple identifiers (no spaces or '='), so the
-/// properties file needs no encoding — unlike [TrackerNameStore]'s
-/// free-text values. Lives in the app-support directory using the same
-/// properties-file convention as [TrackerNameStore] and
-/// [TileLayoutStore]; I/O failures are swallowed (best-effort
-/// persistence).
+/// properties file needs no encoding — unlike the tracker registry's
+/// free-text names. Lives in the app-support directory using the same
+/// properties-file convention as [TileLayoutStore]; I/O failures are
+/// swallowed (best-effort persistence).
 class TileUnitStore {
   static const _fileName = 'tile-units.properties';
   static const _header = '# SimpleTracker overview tile units';

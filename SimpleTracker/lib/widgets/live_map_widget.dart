@@ -10,10 +10,17 @@ import 'package:path_provider/path_provider.dart';
 import '../models/gps_fix.dart';
 import 'map/bearing_overlay.dart';
 import 'map/info_overlay.dart';
-import 'map/last_gnss_lock_store.dart';
 import 'map/map_center_buttons.dart';
 import 'map/map_layer_selector.dart';
 import 'map/map_marker.dart';
+
+/// The NZ Rocketry Association launch field (Kneebone Rd, Orini — the
+/// Taupiri site): the map's fallback view when the tracker registry has
+/// no positioned record at all.
+const ({double latitude, double longitude}) nzraLaunchField = (
+  latitude: -37.5553827,
+  longitude: 175.2427935,
+);
 
 enum MapLayer {
   satellite('Satellite',
@@ -50,10 +57,27 @@ class LiveMapWidget extends StatefulWidget {
   /// and the network). Always null in production.
   final TileProvider? tileProviderOverride;
 
-  /// Last recorded GNSS-lock position (this or a previous run). Used as the
-  /// map's fallback view when no live fix exists; null falls back to the
-  /// NZRA launch field.
-  final ({double latitude, double longitude})? lastGnssLock;
+  /// The tracker registry's fallback view (the newest positioned record,
+  /// tracker before ground station) — the map centres here when nothing
+  /// is live. Null falls back to the NZRA launch field.
+  final ({double latitude, double longitude})? fallbackCenter;
+
+  /// A positioned registry record that is not otherwise on the map (its
+  /// tracker is neither the live selection nor the ground station):
+  /// rendered as a grey pin so already-seen trackers keep their place.
+  final ({double latitude, double longitude, String? label})? fallbackPin;
+
+  /// The selected tracker's last known position (from the registry), used
+  /// when the live fix is gone — out of range, flat battery, or the
+  /// ground station unplugged. Rendered grey; a null/invalid position
+  /// shows nothing.
+  final double? lastKnownTrackerLatitude;
+  final double? lastKnownTrackerLongitude;
+
+  /// The ground station's last known position, same rules as the
+  /// tracker's.
+  final double? lastKnownLocalLatitude;
+  final double? lastKnownLocalLongitude;
 
   const LiveMapWidget({
     super.key,
@@ -68,7 +92,12 @@ class LiveMapWidget extends StatefulWidget {
     this.trackerRssi,
     this.trackerVerticalVelocity,
     this.tileProviderOverride,
-    this.lastGnssLock,
+    this.fallbackCenter,
+    this.fallbackPin,
+    this.lastKnownTrackerLatitude,
+    this.lastKnownTrackerLongitude,
+    this.lastKnownLocalLatitude,
+    this.lastKnownLocalLongitude,
   });
 
   @override
@@ -142,19 +171,26 @@ class _LiveMapWidgetState extends State<LiveMapWidget> {
     final hasRemote = isValidMapPosition(widget.latitude, widget.longitude);
     final hasLocal =
         isValidMapPosition(widget.localLatitude, widget.localLongitude);
+    // Last known positions from the registry: used when the live fix is
+    // gone (out of range, flat battery, ground station unplugged) so a
+    // lost tracker keeps its place on the map.
+    final hasLastKnownTracker = !hasRemote &&
+        isValidMapPosition(
+            widget.lastKnownTrackerLatitude, widget.lastKnownTrackerLongitude);
+    final hasLastKnownLocal = !hasLocal &&
+        isValidMapPosition(
+            widget.lastKnownLocalLatitude, widget.lastKnownLocalLongitude);
 
-    // No live fix: fall back to the last recorded GNSS lock (this or a
-    // previous run), or the NZRA launch field if there is no record. A grey
-    // pin marks that view; when a fix arrives the pin vanishes and the
-    // one-shot auto-center below takes the camera to the live position.
-    final bool noLiveFix = !hasRemote && !hasLocal;
+    // No live fix: fall back to the registry's newest positioned record
+    // (tracker before ground station), or the NZRA launch field if the
+    // registry has no positioned record at all.
     final LatLng mapCenter;
     if (hasLocal) {
       mapCenter = LatLng(widget.localLatitude!, widget.localLongitude!);
     } else if (hasRemote) {
       mapCenter = LatLng(widget.latitude!, widget.longitude!);
     } else {
-      final record = widget.lastGnssLock;
+      final record = widget.fallbackCenter;
       mapCenter = record != null
           ? LatLng(record.latitude, record.longitude)
           : LatLng(nzraLaunchField.latitude, nzraLaunchField.longitude);
@@ -174,14 +210,48 @@ class _LiveMapWidgetState extends State<LiveMapWidget> {
           color: Colors.red,
           label: widget.trackerLabel,
         ),
-      // No live fix: a grey pin marks the fallback view (last GNSS lock or
-      // the NZRA field). It is replaced by the live pins as soon as a real
-      // fix arrives.
-      if (noLiveFix)
+      // Lost tracker / ground station: grey last-known pins from the
+      // registry. They are replaced by the live pins as soon as a real
+      // fix arrives again.
+      if (hasLastKnownTracker)
+        MapMarker.build(
+          point: LatLng(
+              widget.lastKnownTrackerLatitude!,
+              widget.lastKnownTrackerLongitude!),
+          color: Colors.grey,
+          label: widget.trackerLabel,
+        ),
+      if (hasLastKnownLocal)
+        MapMarker.build(
+          point: LatLng(
+              widget.lastKnownLocalLatitude!, widget.lastKnownLocalLongitude!),
+          color: Colors.grey,
+          label: widget.localLabel,
+        ),
+      // Another registry record that is neither the live selection nor
+      // the ground station (e.g. a tracker heard on a channel-audit
+      // sweep): its last known place, visible whether or not something
+      // else is live, so an already-seen tracker is not forgotten.
+      if (widget.fallbackPin != null &&
+          !hasLastKnownTracker &&
+          !hasLastKnownLocal)
+        MapMarker.build(
+          point: LatLng(
+              widget.fallbackPin!.latitude, widget.fallbackPin!.longitude),
+          color: Colors.grey,
+          label: widget.fallbackPin!.label,
+        )
+      // Registry empty of positions: the NZRA field marks the default
+      // view, as before the registry existed.
+      else if (widget.fallbackCenter == null &&
+          !hasRemote &&
+          !hasLocal &&
+          !hasLastKnownTracker &&
+          !hasLastKnownLocal)
         MapMarker.build(
           point: mapCenter,
           color: Colors.grey,
-          label: widget.lastGnssLock != null ? 'Last GNSS lock' : 'NZRA Field',
+          label: 'NZRA Field',
         ),
     ];
 
@@ -189,7 +259,16 @@ class _LiveMapWidgetState extends State<LiveMapWidget> {
         hasRemote ? LatLng(widget.latitude!, widget.longitude!) : null;
     final LatLng? localPosition =
         hasLocal ? LatLng(widget.localLatitude!, widget.localLongitude!) : null;
-    final LatLng? stalePosition = noLiveFix ? mapCenter : null;
+    // The grey jump button: when nothing is live it targets the fallback
+    // view; when the ground station is live but the tracker is lost it
+    // targets the tracker's last known position instead.
+    final noLiveFix = !hasRemote && !hasLocal;
+    final LatLng? stalePosition = noLiveFix
+        ? mapCenter
+        : hasLastKnownTracker
+            ? LatLng(widget.lastKnownTrackerLatitude!,
+                widget.lastKnownTrackerLongitude!)
+            : null;
 
     // Format vertical velocity
     String vsValue;

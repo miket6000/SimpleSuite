@@ -118,6 +118,14 @@ List<int> gpsPacket() {
 List<int> evtLocalFix() =>
     [V2Protocol.evtLocalFix, ...gpsPacket()];
 
+/// EVT_TELEMETRY carrying a full fix packet (position + fix bit set) —
+/// the CR-3 compact frame the registry's last-known position comes from.
+List<int> evtTelemetryFix(String uidHex) {
+  final out = <int>[V2Protocol.evtTelemetry, ..._uidBytes(uidHex), 0xD8];
+  out.addAll(gpsPacket());
+  return out;
+}
+
 List<int> _uidBytes(String uidHex) {
   final out = List<int>.filled(4, 0);
   for (var i = 0; i < 4; i++) {
@@ -343,7 +351,54 @@ void main() {
     provider.dispose();
   });
 
-  test('telemetry from unselected uid does not render', () async {    final fake = makeFake();
+  test('tracker registry records sightings, positions and the ground station',
+      () async {
+    final fake = makeFake();
+    final provider = await connectProvider(fake);
+    final registry = provider.registry;
+
+    // EVT_LOCAL_FIX → the ground station's own record (HELLO uid)
+    fake.queueFrame(V2Protocol.typeEvt, 20, evtLocalFix());
+    await pumpUntil(fake,
+        () async => registry.recordFor('d0f85e68')?.hasPosition == true);
+    final gs = registry.recordFor('d0f85e68')!;
+    expect(gs.isGroundStation, isTrue);
+    expect(gs.lastLatitude, closeTo(45.5353908, 1e-5));
+    expect(gs.lastLongitude, closeTo(174.7757201, 1e-5));
+    expect(gs.lastAltitude, 120.0);
+    expect(gs.lastSeen, isNotNull);
+
+    // Channel-audit hit: a tracker paired elsewhere is recorded with its
+    // channel even though it was never discovered or selected.
+    fake.queueFrame(V2Protocol.typeEvt, 21, evtChannelHit(9, uidB));
+    await pumpUntil(fake, () async => registry.channelFor(uidB) == 9);
+    expect(registry.recordFor(uidB)!.lastSeen, isNotNull);
+
+    // Selecting it (channel known → listen-only attach) and receiving
+    // telemetry records the last known position — the data that keeps a
+    // lost tracker on the map.
+    await provider.selectRemoteUID(uidB);
+    expect(provider.isListenOnly, isTrue);
+    fake.queueFrame(V2Protocol.typeEvt, 22, evtTelemetryFix(uidB));
+    await pumpUntil(fake,
+        () async => registry.recordFor(uidB)?.hasPosition == true);
+    final tracker = registry.recordFor(uidB)!;
+    expect(tracker.lastLatitude, closeTo(45.5353908, 1e-5));
+    expect(tracker.lastLongitude, closeTo(174.7757201, 1e-5));
+    expect(tracker.lastAltitude, 120.0);
+
+    // Tracker offline, then the ground station unplugged: nothing resets
+    // the records — the last known data is what the map falls back to.
+    fake.queueFrame(V2Protocol.typeEvt, 23, evtOffline(uidB, 10));
+    fake.fireOnDone();
+    await pumpUntil(fake, () async => provider.state == TrackerState.disconnected);
+    expect(registry.recordFor(uidB)!.hasPosition, isTrue);
+    expect(registry.recordFor('d0f85e68')!.hasPosition, isTrue);
+    provider.dispose();
+  });
+
+  test('telemetry from unselected uid does not render', () async {
+    final fake = makeFake();
     final provider = await connectProvider(fake);
     // a device-side row we never selected streams telemetry: the single
     // slot must NOT adopt it (no fix confirmed, no tiles flip)
@@ -618,7 +673,7 @@ test('pair budget adapts to CAP_CHANNEL_AUDIT (§5.4)', () async {
   oldProvider.dispose();
   final v21 = makeFake(caps: 0x1B);
   final newProvider = await connectProvider(v21);
-  expect(newProvider.pairBudget, const Duration(milliseconds: 68000));
+  expect(newProvider.pairBudget, const Duration(milliseconds: 122800));
   newProvider.dispose();
 });
 
@@ -720,6 +775,104 @@ test('v2.1 pair ack without a hit keeps the honest CH— label', () async {
   expect(provider.discoveredDevices[uidB]!.channelName, isNull);
   expect(provider.discoveredDevices[uidB]!.channelLabel, 'CH—');
   provider.dispose();
+});
+
+test('pair TIMEOUT self-heals: the recovery sweep finds the lost pair and '
+    'attaches listen-only', () async {
+  final fake = makeFake(caps: 0x1B);
+  final provider = await connectProvider(fake);
+  fake.onCommand(V2Protocol.opDiscover, const [],
+      [evtDiscovered(uidB), evtDiscoveryDone(1)]);
+  await provider.startScan();
+  await pumpUntil(
+      fake, () async => provider.discoveredDevices.containsKey(uidB));
+  // the AUTO_PAIR handshake times out (the tracker's PAIR_ACK was lost —
+  // the tracker committed on PAIR_CMD receipt and is now paired on CH2)
+  fake.onCommand(V2Protocol.opSubscribe, const [],
+      [evtPairStatus(uidB, 1)], [..._uidBytes(uidB), 0x01]);
+  // the recovery sweep hears the tracker transmitting on its channel
+  fake.onCommand(V2Protocol.opChannelAudit, const [], [
+    evtChannelHit(2, uidB),
+    evtChannelAuditDone(3),
+  ]);
+  // the listen-only attach subscribes flags=0 (never a second AUTO_PAIR
+  // — a paired tracker no longer listens on the discovery channel)
+  fake.onCommand(V2Protocol.opSubscribe, const [], const [],
+      [..._uidBytes(uidB), 0x00]);
+  await provider.selectRemoteUID(uidB);
+  await pumpUntil(
+      fake, () async => provider.state == TrackerState.listening);
+  expect(provider.listenOnlyUid, uidB);
+  expect(provider.discoveredDevices[uidB]!.channelLabel, 'CH2');
+  // our own recovered pair, not a foreign one
+  expect(provider.discoveredDevices[uidB]!.pairedElsewhere, isFalse);
+  // tuned to the CH2 preset (434.4 MHz, SF10/BW125)
+  final cfg = fake.sentFrames
+      .where((f) => (f[8] & 0xFF) == V2Protocol.opRadioConfig)
+      .last;
+  expect(cfg.sublist(9, 15), [...le32(434400000), 10, 4]);
+  final subs = fake.sentFrames
+      .where((f) => (f[8] & 0xFF) == V2Protocol.opSubscribe)
+      .toList();
+  expect(subs.last.sublist(9, 14), [..._uidBytes(uidB), 0x00]);
+  provider.dispose();
+});
+
+test('lost-pair recovery gives up cleanly when the sweep hears nothing',
+    () async {
+  final fake = makeFake(caps: 0x1B);
+  final provider = await connectProvider(fake);
+  fake.onCommand(V2Protocol.opDiscover, const [],
+      [evtDiscovered(uidB), evtDiscoveryDone(1)]);
+  await provider.startScan();
+  await pumpUntil(
+      fake, () async => provider.discoveredDevices.containsKey(uidB));
+  fake.onCommand(V2Protocol.opSubscribe, const [],
+      [evtPairStatus(uidB, 1)], [..._uidBytes(uidB), 0x01]);
+  fake.onCommand(V2Protocol.opChannelAudit, const [],
+      [evtChannelAuditDone(5)]); // no decodable tracker anywhere
+  final cfgAtScan = radioConfigCount(fake); // the scan's discovery restore
+  await provider.selectRemoteUID(uidB);
+  await pumpUntil(
+      fake,
+      () async => fake.sentFrames
+          .any((f) => (f[8] & 0xFF) == V2Protocol.opChannelAudit));
+  // let the sweep's AUDIT_DONE land and the give-up run
+  await Future<void>.delayed(const Duration(milliseconds: 50));
+  // no tune, no attach: the row stays for the normal flows
+  expect(provider.listenOnlyUid, isNull);
+  expect(radioConfigCount(fake), cfgAtScan);
+  expect(provider.state, TrackerState.idle);
+  provider.dispose();
+});
+
+test('Start Scan re-tunes the discovery radio before the first INQ',
+    () async {
+  // A force-stopped app leaves the device radio on a foreign channel
+  // (e.g. a listen-only tune) with no session knowledge; DISCOVER
+  // broadcasts on the CURRENT radio config, so the scan must restore the
+  // discovery channel (f/s/b from the settings table) first.
+  final fake = makeFake(caps: 0x1B);
+  final provider = await connectProvider(fake);
+  fake.onCommand(V2Protocol.opDiscover, const [],
+      [evtDiscoveryDone(0)]);
+  await provider.startScan();
+  await pumpUntil(
+      fake, () async => fake.sentFrames
+          .any((f) => (f[8] & 0xFF) == V2Protocol.opDiscover));
+  final cfg = fake.sentFrames
+      .where((f) => (f[8] & 0xFF) == V2Protocol.opRadioConfig)
+      .toList();
+  expect(cfg, isNotEmpty);
+  // discovery channel from the settings table: f=434000000, s=9, b=4
+  expect(cfg.last.sublist(9, 15),
+      [...le32(434000000), 9, 4]);
+  // the INQ only goes out AFTER the radio is back on channel
+  final cfgIdx = fake.sentFrames.indexOf(cfg.last);
+  final discIdx = fake.sentFrames
+      .indexWhere((f) => (f[8] & 0xFF) == V2Protocol.opDiscover);
+  expect(cfgIdx, lessThan(discIdx));
+  provider.dispose();
 });test('scan interleaves a CHANNEL_AUDIT sweep that finds paired trackers',
     () async {
   // v2.1 firmware (caps bit 4): the continuous scan alternates INQ
@@ -746,6 +899,13 @@ test('v2.1 pair ack without a hit keeps the honest CH— label', () async {
   expect(provider.state, TrackerState.scanning);   // the cycle continues
   final ops = fake.sentFrames.map((f) => f[8] & 0xFF).toList();
   expect(ops, contains(V2Protocol.opChannelAudit));
+  // dwell=1000 stop_on_free=0: the 500 ms window has a blind band against
+  // the GPS-locked 1 Hz telemetry grid (a mid-burst visit reads the
+  // channel FREE) — measured 2/4 catches at 500 ms, 3/3 at 1000 ms.
+  final audit = fake.sentFrames
+      .where((f) => (f[8] & 0xFF) == V2Protocol.opChannelAudit)
+      .first;
+  expect(audit.sublist(9, 12), [0xE8, 0x03, 0x00]);
   // the audit DONE re-arms the discovery window (the cycle continues)
   expect(ops, contains(V2Protocol.opDiscover));
   provider.dispose();
