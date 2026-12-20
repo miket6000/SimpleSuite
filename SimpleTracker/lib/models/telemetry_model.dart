@@ -12,6 +12,7 @@ class TelemetryModel {
   final double? distance; // meters
   final double? bearing; // degrees
   final double? elevation; // degrees
+  final double? altitudeAgl; // meters above the ground station
 
   TelemetryModel({
     required this.remoteId,
@@ -22,5 +23,6 @@ class TelemetryModel {
     required this.distance,
     required this.bearing,
     required this.elevation,
+    required this.altitudeAgl,
   });
 }

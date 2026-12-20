@@ -51,6 +51,62 @@ void main() {
     expect(tracker.telemetry!.verticalVelocity, isNull);
   });
 
+  test('AGL is the remote altitude above the local (GS) altitude', () {
+    final tracker = TelemetryTracker();
+    tracker.updateRemote(fixAt(545), -50, 'ecceb7e8');
+    tracker.setLocalFix(GpsFix(
+      hasFix: true,
+      timestamp: null,
+      latitude: -45.1,
+      longitude: 170.4,
+      altitude: 80.0,
+      numSatellites: 9,
+    ));
+    expect(tracker.telemetry!.altitudeAgl, 465.0);
+  });
+
+  test('AGL is null without a local fix', () {
+    final tracker = TelemetryTracker();
+    tracker.updateRemote(fixAt(545), -50, 'ecceb7e8');
+    expect(tracker.telemetry!.altitudeAgl, isNull);
+  });
+
+  test('AGL is null when the local fix carries no altitude', () {
+    final tracker = TelemetryTracker();
+    tracker.updateRemote(fixAt(545), -50, 'ecceb7e8');
+    tracker.setLocalFix(GpsFix(
+      hasFix: true,
+      timestamp: null,
+      latitude: -45.1,
+      longitude: 170.4,
+      altitude: null,
+      numSatellites: 9,
+    ));
+    expect(tracker.telemetry!.altitudeAgl, isNull);
+  });
+
+  test('AGL updates when the local fix moves', () {
+    final tracker = TelemetryTracker();
+    tracker.updateRemote(fixAt(545), -50, 'ecceb7e8');
+    tracker.setLocalFix(GpsFix(
+      hasFix: true,
+      timestamp: null,
+      latitude: -45.1,
+      longitude: 170.4,
+      altitude: 80.0,
+      numSatellites: 9,
+    ));
+    tracker.setLocalFix(GpsFix(
+      hasFix: true,
+      timestamp: null,
+      latitude: -45.2,
+      longitude: 170.3,
+      altitude: 45.0,
+      numSatellites: 9,
+    ));
+    expect(tracker.telemetry!.altitudeAgl, 500.0);
+  });
+
   test('receipt timestamps advance across fixes (lastRemotePacket)', () {
     final tracker = TelemetryTracker();
     final before = DateTime.now();

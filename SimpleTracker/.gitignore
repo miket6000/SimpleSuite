@@ -29,6 +29,9 @@ analysis_benchmark.json
 # packages file containing multi-root paths
 .packages.generated
 
+# Test residue: rename/registry tests write their store to a relative path
+gated-tracker-registry.json
+
 # Flutter/Dart/Pub related
 **/doc/api/
 .dart_tool/

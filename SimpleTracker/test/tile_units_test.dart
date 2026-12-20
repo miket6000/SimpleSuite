@@ -29,6 +29,8 @@ TelemetryModel telemetry({
   double? altitude,
   double? distance,
   double? verticalVelocity,
+  double? bearing,
+  double? altitudeAgl,
 }) =>
     TelemetryModel(
       remoteId: null,
@@ -36,9 +38,10 @@ TelemetryModel telemetry({
       remoteFix: null,
       distance: distance,
       verticalVelocity: verticalVelocity,
-      bearing: null,
+      bearing: bearing,
       elevation: null,
       rssi: -78,
+      altitudeAgl: altitudeAgl,
     );
 
 GpsFix fix({double? altitude, double? latitude, double? longitude}) => GpsFix(
@@ -103,6 +106,43 @@ void main() {
     test('tiles without alternatives have an empty units list', () {
       expect(TileCatalog.byKey('bearing')!.units, isEmpty);
       expect(TileCatalog.byKey('rssi')!.units, isEmpty);
+    });
+
+    test('AGL altitude converts metres to feet', () {
+      final agl = TileCatalog.byKey('altitude_agl')!;
+      final ctx = snapshot(telemetry: telemetry(altitudeAgl: 250));
+      expect(agl.valueFor(ctx, null), '250.0');
+      expect(agl.unitFor(ctx, null), 'm');
+      expect(agl.valueFor(ctx, 'ft'), (250 * 3.28084).toStringAsFixed(0));
+      expect(agl.unitFor(ctx, 'ft'), 'ft');
+    });
+
+    test('AGL altitude renders the dash without data', () {
+      final agl = TileCatalog.byKey('altitude_agl')!;
+      final ctx = snapshot(telemetry: telemetry(altitudeAgl: null));
+      expect(agl.valueFor(ctx, 'ft'), '—');
+      expect(TileCatalog.isNoData(agl.valueFor(ctx, 'ft')), isTrue);
+    });
+
+    test('compass bearing renders the 16-point label, no unit', () {
+      final cb = TileCatalog.byKey('compass_bearing')!;
+      expect(cb.units, isEmpty);
+      expect(cb.unit, isNull);
+      expect(
+          cb.value(snapshot(telemetry: telemetry(bearing: 0))), 'N');
+      expect(
+          cb.value(snapshot(telemetry: telemetry(bearing: 25))), 'NNE');
+      expect(
+          cb.value(snapshot(telemetry: telemetry(bearing: 90))), 'E');
+      expect(
+          cb.value(snapshot(telemetry: telemetry(bearing: 185))), 'S');
+      expect(
+          cb.value(snapshot(telemetry: telemetry(bearing: 359.9))), 'N');
+    });
+
+    test('compass bearing renders the dash without a bearing', () {
+      final cb = TileCatalog.byKey('compass_bearing')!;
+      expect(cb.value(snapshot(telemetry: telemetry(bearing: null))), '—');
     });
   });
 

@@ -1,3 +1,4 @@
+import '../logic/geo_tools.dart';
 import '../models/app_state.dart';
 import '../models/gps_fix.dart';
 import '../models/telemetry_model.dart';
@@ -168,6 +169,15 @@ final class TileCatalog {
           TileUnitOption('m', 'Metres', 'm', _updateLocalAltitude),
           TileUnitOption('ft', 'Feet', 'ft', _localAltFt),
         ]),
+    TileCatalog('altitude_agl', 'Altitude (AGL)', 'm',
+        defaultTile: false,
+        value: _updateAltitudeAgl,
+        units: [
+          TileUnitOption('m', 'Metres', 'm', _updateAltitudeAgl),
+          TileUnitOption('ft', 'Feet', 'ft', _aglFt),
+        ]),
+    TileCatalog('compass_bearing', 'Compass Bearing', null,
+        defaultTile: false, value: _updateCompassBearing),
   ];
 
   static final Map<String, TileCatalog> _byKey = {
@@ -296,6 +306,18 @@ final class TileCatalog {
     return alt != null ? alt.toStringAsFixed(1) : _noData;
   }
 
+  static String? _updateAltitudeAgl(TileSnapshot c) {
+    final agl = c.telemetry?.altitudeAgl;
+    return agl != null ? agl.toStringAsFixed(1) : _noData;
+  }
+
+  /// The 16-point compass label of the ground-station→tracker bearing
+  /// (N, NNE, NE, …); the numeric bearing stays on the Bearing tile.
+  static String? _updateCompassBearing(TileSnapshot c) {
+    final compass = bearingToCompass(c.telemetry?.bearing);
+    return compass ?? _noData;
+  }
+
   // Unit alternatives: raw SI value → display string in the option's
   // unit (the dash when there is no data, so the card hides the unit).
   static String? _convert(double? v, double factor, int digits) {
@@ -320,6 +342,9 @@ final class TileCatalog {
 
   static String? _localAltFt(TileSnapshot c) =>
       _convert(c.telemetry?.localFix?.altitude, 3.28084, 0);
+
+  static String? _aglFt(TileSnapshot c) =>
+      _convert(c.telemetry?.altitudeAgl, 3.28084, 0);
 
   // ------------------------------------------------------------- helpers
 

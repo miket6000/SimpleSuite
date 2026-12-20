@@ -82,6 +82,7 @@ class TelemetryTracker {
     double? distance;
     double? bearing;
     double? elevation;
+    double? altitudeAgl;
 
     if (_remoteFix != null && _lastRemoteFix != null) {
       // CR-3: receipt-time dt (time_s no longer travels on air)
@@ -114,6 +115,13 @@ class TelemetryTracker {
         _localFix!.altitude,
         distance,
       );
+      // AGL = tracker altitude minus the ground station's own altitude
+      // (both fix altitudes must exist; a fix without a lock has none).
+      final remoteAlt = _remoteFix!.altitude;
+      final localAlt = _localFix!.altitude;
+      if (remoteAlt != null && localAlt != null) {
+        altitudeAgl = remoteAlt - localAlt;
+      }
     }
 
     _latest = TelemetryModel(
@@ -125,6 +133,7 @@ class TelemetryTracker {
       distance: distance,
       bearing: bearing,
       elevation: elevation,
+      altitudeAgl: altitudeAgl,
     );
   }
 }
