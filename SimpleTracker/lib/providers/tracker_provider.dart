@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:io' show File;
+import 'dart:ui' show Color;
 
 import 'package:flutter/foundation.dart';
 
@@ -11,6 +12,7 @@ import '../models/app_state.dart';
 import '../models/lora_config.dart';
 import '../models/setting.dart';
 import '../models/telemetry_model.dart';
+import '../models/tracker_colors.dart';
 import '../services/flight_log_service.dart';
 import '../services/ground_station_service.dart';
 import '../services/logging_service.dart';
@@ -100,16 +102,17 @@ class TrackerProvider extends ChangeNotifier {
   static const int _listenOnlyPresetSf = 10;
   static const int _listenOnlyPresetBw = 4; // 125 kHz (§9 enum, CR-2.1)
 
-  Duration get pairBudget => Duration(milliseconds: capsHas(
-          V2Protocol.capChannelAudit)
-      ? _pairBudgetCap4Ms
-      : _pairBudgetMs);
+  Duration get pairBudget => Duration(
+      milliseconds: capsHas(V2Protocol.capChannelAudit)
+          ? _pairBudgetCap4Ms
+          : _pairBudgetMs);
 
   /// Test seam: overrides the pair watchdog budget (null in production).
   @visibleForTesting
   Duration? pairBudgetOverride;
 
-  TrackerProvider({SerialTransport? transport, TrackerRegistry? trackerRegistry})
+  TrackerProvider(
+      {SerialTransport? transport, TrackerRegistry? trackerRegistry})
       : _log = LoggingService(),
         _trackerRegistry = trackerRegistry ?? TrackerRegistry() {
     _flight = FlightLogService(_log);
@@ -149,6 +152,7 @@ class TrackerProvider extends ChangeNotifier {
   TrackerState get state => _state;
   bool get isConnected =>
       _state != TrackerState.disconnected && _state != TrackerState.connecting;
+
   /// True while a scan is active (discover window and/or channel-audit
   /// cycle). Driven by the user's intent so Stop Scan clears it
   /// immediately even if an in-flight audit is still draining on the
@@ -238,8 +242,7 @@ class TrackerProvider extends ChangeNotifier {
     if (render == null) return;
     if (render is DiscoveredEvent) {
       _mergeDevice(render.uid, render.rssi);
-      unawaited(
-          _log.info('Discovered ${render.uid} (RSSI ${render.rssi})'));
+      unawaited(_log.info('Discovered ${render.uid} (RSSI ${render.rssi})'));
     } else if (render is DiscoveryDoneEvent) {
       if (_discoverActive) {
         // Continuous scan: the DISCOVER window is finite on the device.
@@ -247,8 +250,8 @@ class TrackerProvider extends ChangeNotifier {
         // unpaired trackers on the discovery channel) → CHANNEL_AUDIT
         // (sweeps CH1..24 and finds PAIRED trackers — theirs is the
         // original channel-scan behaviour) → INQ → …
-        unawaited(_log.info(
-            'Discovery window closed: ${render.count} device(s)'));
+        unawaited(
+            _log.info('Discovery window closed: ${render.count} device(s)'));
         if (capsHas(V2Protocol.capChannelAudit) && !_auditInFlight) {
           unawaited(_runAuditSweep());
         } else {
@@ -272,8 +275,7 @@ class TrackerProvider extends ChangeNotifier {
         _pairRecoveryActive = false;
         _pairRecoveryUid = null;
       }
-      unawaited(_log.info(
-          'Channel audit done: first free CH${render.freeCh}'));
+      unawaited(_log.info('Channel audit done: first free CH${render.freeCh}'));
       if (_discoverActive) {
         unawaited(_continueScan());
       }
@@ -302,8 +304,7 @@ class TrackerProvider extends ChangeNotifier {
       // HELLO uid so the GS keeps a last-known place on the map too.
       final gsUid = _gs.groundStationUid;
       if (gsUid != null) {
-        _trackerRegistry.observeFix(gsUid, render.fix,
-            isGroundStation: true);
+        _trackerRegistry.observeFix(gsUid, render.fix, isGroundStation: true);
       }
       _tracker.setLocalFix(render.fix);
     } else if (render is VoltageEvent) {
@@ -316,8 +317,7 @@ class TrackerProvider extends ChangeNotifier {
             '(age ${render.ageSeconds} s)'));
       }
     } else if (render is LoraRxEvent) {
-      unawaited(_log.info(
-          'LoRa RX from ${render.uid} (${render.len} B)'));
+      unawaited(_log.info('LoRa RX from ${render.uid} (${render.len} B)'));
     } else if (render is OverflowEvent) {
       unawaited(_log.warning('Event queue overflow: ${render.dropped} '
           'dropped (last seq ${render.lastEvtSeq}) - resyncing'));
@@ -396,8 +396,7 @@ class TrackerProvider extends ChangeNotifier {
       );
       _discoveredDevices = next;
     }
-    unawaited(_log.info(
-        'Channel hit CH${e.ch} ${e.uid} (RSSI ${e.rssi})'
+    unawaited(_log.info('Channel hit CH${e.ch} ${e.uid} (RSSI ${e.rssi})'
         '${isOurPair ? " — chosen for our pair" : " — paired elsewhere"}'));
     if (_pairRecoveryActive && e.uid == _pairRecoveryUid) {
       // The lost pair is alive on CHn — attach listen-only now. The
@@ -431,8 +430,8 @@ class TrackerProvider extends ChangeNotifier {
             // CR-1 fallback (old firmware): no channel event exists, so
             // the label is derived from the GS settings as of the pair —
             // it must not drift when the user later changes them.
-            d.channelName = V2SettingsService.pairChannelLabel(
-                _settings.settings);
+            d.channelName =
+                V2SettingsService.pairChannelLabel(_settings.settings);
           }
           // cap 4 set: the chosen channel arrived via EVT_CHANNEL_HIT
           // (§6.1 case b) just before this event; if that hit was lost
@@ -442,8 +441,8 @@ class TrackerProvider extends ChangeNotifier {
         // delivered it; the old-firmware fallback derives it from the
         // pair label here. A parse failure (off-grid label) records no
         // channel rather than an invented one.
-        _trackerRegistry.observeSeen(
-            uid, channel: d != null ? _presetChannelOf(d) : null);
+        _trackerRegistry.observeSeen(uid,
+            channel: d != null ? _presetChannelOf(d) : null);
         _reservedChannels[_nextChannelIndex % 24] = uid;
         _nextChannelIndex++;
         _transition(TrackerState.listening);
@@ -465,8 +464,8 @@ class TrackerProvider extends ChangeNotifier {
         // §4.8: every preset channel is busy — the pair FAILS, no
         // PAIR_CMD was sent, and the row created at RSP_OK stays
         // unpaired; the host unsubscribes it (fire-and-forget).
-        unawaited(_log.warning(
-            'Pair NO_CHANNEL for $uid — all preset channels busy'));
+        unawaited(_log
+            .warning('Pair NO_CHANNEL for $uid — all preset channels busy'));
         if (_state == TrackerState.connecting) {
           _transition(TrackerState.idle);
         }
@@ -834,7 +833,7 @@ class TrackerProvider extends ChangeNotifier {
       _auditInFlight = false;
       await _log.error('CHANNEL_AUDIT rejected');
       if (_discoverActive) {
-        unawaited(_continueScan());   // keep the cycle alive (INQ only)
+        unawaited(_continueScan()); // keep the cycle alive (INQ only)
       }
     }
   }
@@ -858,8 +857,8 @@ class TrackerProvider extends ChangeNotifier {
       _auditInFlight = false;
       return;
     }
-    unawaited(_log.serial(
-        '> CHANNEL_AUDIT dwell=1000 (lost-pair recovery for $uid)'));
+    unawaited(_log
+        .serial('> CHANNEL_AUDIT dwell=1000 (lost-pair recovery for $uid)'));
     if (!await _gs.channelAudit(dwellMs: 1000)) {
       _auditInFlight = false;
       _pairRecoveryActive = false;
@@ -1067,8 +1066,7 @@ class TrackerProvider extends ChangeNotifier {
     // passive listen: cr/tx power carried through unchanged (they are
     // irrelevant to RX and RADIO_CONFIG would otherwise rewrite them)
     if (!await _gs.radioConfig(
-        freq, _listenOnlyPresetSf, _listenOnlyPresetBw, restore.c,
-        restore.d)) {
+        freq, _listenOnlyPresetSf, _listenOnlyPresetBw, restore.c, restore.d)) {
       await _log.error('RADIO_CONFIG rejected for CH$ch');
       _listenOnlyRestore = null;
       _transition(TrackerState.idle);
@@ -1128,6 +1126,29 @@ class TrackerProvider extends ChangeNotifier {
   /// ticks must not depend on the 1 Hz refresh timer for a rename.
   Future<void> setTrackerName(String uid, String name) async {
     _trackerRegistry.setName(uid, name);
+    notifyListeners();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Tracker colours (app-local; the uid is never changed)
+  // ---------------------------------------------------------------------------
+
+  /// The stored colour id for [uid] (a [TrackerColors] palette id), or
+  /// null when the tracker has none.
+  String? trackerColorIdFor(String? uid) => _trackerRegistry.colorFor(uid);
+
+  /// The resolved colour for [uid], or null when the tracker has no
+  /// colour (or its stored id is no longer in the palette) — rendering
+  /// then falls back to the defaults.
+  Color? trackerColorFor(String? uid) =>
+      TrackerColors.byId(trackerColorIdFor(uid));
+
+  /// Assign a colour to a tracker — a pass-through to the registry.
+  /// Null clears it. The provider also notifies: consumers that only
+  /// rebuild on provider ticks must not depend on the 1 Hz refresh
+  /// timer for a colour change.
+  Future<void> setTrackerColor(String uid, String? colorId) async {
+    _trackerRegistry.setColor(uid, colorId);
     notifyListeners();
   }
 

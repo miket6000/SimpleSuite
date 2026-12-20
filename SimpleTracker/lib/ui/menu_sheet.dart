@@ -18,12 +18,18 @@ final class MenuSheetItem<T> {
   /// Optional dim trailing text (e.g. the unit symbol).
   final String? trailing;
 
+  /// Leading colour square (a palette swatch, e.g. the tracker colour
+  /// picker). Shown next to the radio on a choice row, instead of the
+  /// icon on an action row.
+  final Color? swatch;
+
   const MenuSheetItem(
     this.value,
     this.label, {
     this.icon,
     this.selected,
     this.trailing,
+    this.swatch,
   });
 }
 
@@ -40,32 +46,50 @@ Future<T?> showMenuSheet<T>({
   return showModalBottomSheet<T>(
     context: context,
     builder: (sheet) => SafeArea(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-            child: Text(title, style: Theme.of(sheet).textTheme.titleMedium),
-          ),
-          for (final item in items)
-            ListTile(
-              leading: item.selected != null
-                  ? Icon(item.selected!
-                      ? Icons.radio_button_checked
-                      : Icons.radio_button_off)
-                  : Icon(item.icon),
-              title: Text(item.label),
-              trailing: item.trailing != null
-                  ? Text(item.trailing!,
-                      style: Theme.of(sheet)
-                          .textTheme
-                          .bodyMedium
-                          ?.copyWith(color: Colors.white60))
-                  : null,
-              onTap: () => Navigator.pop(sheet, item.value),
+      // Scrollable so a long menu (e.g. the colour palette) cannot
+      // overflow the sheet's height cap on a small screen.
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+              child: Text(title, style: Theme.of(sheet).textTheme.titleMedium),
             ),
-          const SizedBox(height: 8),
-        ],
+            for (final item in items)
+              ListTile(
+                leading: item.selected == null && item.swatch == null
+                    ? Icon(item.icon)
+                    : Row(mainAxisSize: MainAxisSize.min, children: [
+                        if (item.selected != null)
+                          Icon(item.selected!
+                              ? Icons.radio_button_checked
+                              : Icons.radio_button_off),
+                        if (item.swatch != null) ...[
+                          const SizedBox(width: 8),
+                          Container(
+                            width: 18,
+                            height: 18,
+                            decoration: BoxDecoration(
+                              color: item.swatch,
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                          ),
+                        ],
+                      ]),
+                title: Text(item.label),
+                trailing: item.trailing != null
+                    ? Text(item.trailing!,
+                        style: Theme.of(sheet)
+                            .textTheme
+                            .bodyMedium
+                            ?.copyWith(color: Colors.white60))
+                    : null,
+                onTap: () => Navigator.pop(sheet, item.value),
+              ),
+            const SizedBox(height: 8),
+          ],
+        ),
       ),
     ),
   );

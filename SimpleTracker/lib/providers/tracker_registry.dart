@@ -56,6 +56,10 @@ class TrackerRegistry extends ChangeNotifier {
   /// The user-assigned name for [uid], or null when it has none.
   String? nameFor(String? uid) => recordFor(uid)?.name;
 
+  /// The user-assigned colour id (a [TrackerColors] palette id) for
+  /// [uid], or null when it has none.
+  String? colorFor(String? uid) => recordFor(uid)?.color;
+
   /// The preset channel for [uid], or null when unknown.
   int? channelFor(String? uid) => recordFor(uid)?.channel;
 
@@ -107,8 +111,7 @@ class TrackerRegistry extends ChangeNotifier {
   /// null [channel] never clobbers a channel already on record.
   void observeSeen(String uid, {int? channel}) {
     if (uid.isEmpty) return;
-    final record =
-        _records.putIfAbsent(uid, () => TrackerRecord(uid: uid));
+    final record = _records.putIfAbsent(uid, () => TrackerRecord(uid: uid));
     record.lastSeen = DateTime.now();
     if (channel != null) record.channel = channel;
     _notifyAndScheduleSave();
@@ -121,8 +124,7 @@ class TrackerRegistry extends ChangeNotifier {
   /// not overwrite the last known position with (0,0).
   void observeFix(String uid, GpsFix? fix, {bool isGroundStation = false}) {
     if (uid.isEmpty) return;
-    final record =
-        _records.putIfAbsent(uid, () => TrackerRecord(uid: uid));
+    final record = _records.putIfAbsent(uid, () => TrackerRecord(uid: uid));
     record.lastSeen = DateTime.now();
     if (isGroundStation) record.isGroundStation = true;
     if (fix?.hasValidPosition == true) {
@@ -151,6 +153,28 @@ class TrackerRegistry extends ChangeNotifier {
       _records[uid] = TrackerRecord(uid: uid, name: trimmed);
     } else {
       record.name = trimmed.isEmpty ? null : trimmed;
+    }
+    _notifyAndScheduleSave();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Colours (app-local; the uid is never changed)
+  // ---------------------------------------------------------------------------
+
+  /// Assign a colour to a tracker ([TrackerColors] palette id). Null or
+  /// empty [colorId] clears the colour so the row/marker falls back to
+  /// the default rendering (the record and its other facts stay).
+  void setColor(String uid, String? colorId) {
+    if (uid.isEmpty) return;
+    final trimmed = colorId?.trim();
+    final record = _records[uid];
+    if (record == null) {
+      // Colouring a tracker that was never heard — the colour alone is
+      // a record (same rule as [setName]).
+      if (trimmed == null || trimmed.isEmpty) return;
+      _records[uid] = TrackerRecord(uid: uid, color: trimmed);
+    } else {
+      record.color = (trimmed == null || trimmed.isEmpty) ? null : trimmed;
     }
     _notifyAndScheduleSave();
   }
@@ -196,6 +220,7 @@ class TrackerRegistry extends ChangeNotifier {
   /// Fill [record]'s unknown fields from the file's snapshot [from].
   static void _adoptMissingFields(TrackerRecord record, TrackerRecord from) {
     record.name ??= from.name;
+    record.color ??= from.color;
     record.channel ??= from.channel;
     if (from.isGroundStation) record.isGroundStation = true;
     if (record.lastSeen == null ||

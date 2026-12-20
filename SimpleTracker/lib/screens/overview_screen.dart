@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../models/app_state.dart';
+import '../models/tracker_colors.dart';
 import '../providers/tile_unit_store.dart';
 import '../providers/tracker_provider.dart';
 import '../ui/tile_catalog.dart';
@@ -415,6 +416,7 @@ class _OverviewScreenState extends State<OverviewScreen> {
                 return _DeviceRow(
                   displayName:
                       provider.displayNameFor(device.uid) ?? device.uid,
+                  chipColor: provider.trackerColorFor(device.uid),
                   rssi: device.rssi,
                   channelLabel: device.channelLabel,
                   listened: isListened,
@@ -438,8 +440,9 @@ class _OverviewScreenState extends State<OverviewScreen> {
     );
   }
 
-  /// Long-press entry point for per-tracker actions. Rename is the first
-  /// entry; further actions go in [_TrackerAction] and the items below.
+  /// Long-press entry point for per-tracker actions. Rename and Set
+  /// colour are the entries; further actions go in [_TrackerAction] and
+  /// the items below.
   Future<void> _showTrackerMenu(BuildContext context, String uid) async {
     final provider = Provider.of<TrackerProvider>(context, listen: false);
     final action = await showMenuSheet<_TrackerAction>(
@@ -451,10 +454,45 @@ class _OverviewScreenState extends State<OverviewScreen> {
           'Rename',
           icon: Icons.edit_outlined,
         ),
+        MenuSheetItem<_TrackerAction>(
+          _TrackerAction.setColour,
+          'Set colour',
+          icon: Icons.palette_outlined,
+        ),
       ],
     );
-    if (action != _TrackerAction.rename || !mounted) return;
-    await _promptRename(uid);
+    if (action == null || !mounted) return;
+    if (action == _TrackerAction.rename) {
+      await _promptRename(uid);
+    } else if (action == _TrackerAction.setColour) {
+      await _promptColour(uid);
+    }
+  }
+
+  /// The colour picker: the fixed [TrackerColors] palette with the
+  /// current choice ticked, plus a None row that clears the colour
+  /// (mirroring how an empty name clears the label).
+  Future<void> _promptColour(String uid) async {
+    final provider = Provider.of<TrackerProvider>(context, listen: false);
+    final current = provider.trackerColorIdFor(uid);
+    final chosen = await showMenuSheet<String?>(
+      context: context,
+      title: '${provider.displayNameFor(uid) ?? uid} — colour',
+      items: [
+        // '' is the None sentinel (a null pop means the sheet was
+        // dismissed without a choice).
+        MenuSheetItem<String?>('', 'None', selected: current == null),
+        for (final option in TrackerColors.all)
+          MenuSheetItem<String?>(
+            option.id,
+            option.label,
+            swatch: option.color,
+            selected: option.id == current,
+          ),
+      ],
+    );
+    if (chosen == null) return;
+    await provider.setTrackerColor(uid, chosen.isEmpty ? null : chosen);
   }
 
   Future<void> _promptRename(String uid) async {
@@ -508,13 +546,17 @@ class _OverviewScreenState extends State<OverviewScreen> {
 
 /// Actions offered by the tracker row's long-press menu. Append new ones
 /// here and to the menu items in [_OverviewScreenState._showTrackerMenu].
-enum _TrackerAction { rename }
+enum _TrackerAction { rename, setColour }
 
 final class _DeviceRow extends StatelessWidget {
   /// Assigned name when one exists, otherwise the uid.
   final String displayName;
   final int rssi;
   final String channelLabel;
+
+  /// The tracker's assigned colour, or null when it has none — the chip
+  /// is only rendered for a colour actually assigned.
+  final Color? chipColor;
 
   /// This row is the tracker the app is (or is about to be) listening to.
   final bool listened;
@@ -531,6 +573,7 @@ final class _DeviceRow extends StatelessWidget {
     required this.displayName,
     required this.rssi,
     required this.channelLabel,
+    required this.chipColor,
     required this.listened,
     required this.connecting,
     required this.canListen,
@@ -549,6 +592,19 @@ final class _DeviceRow extends StatelessWidget {
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           child: Row(children: [
+            // The tracker's colour chip: a rounded square left of the
+            // row content, rendered only when a colour is assigned.
+            if (chipColor != null) ...[
+              Container(
+                width: 14,
+                height: 14,
+                decoration: BoxDecoration(
+                  color: chipColor,
+                  borderRadius: BorderRadius.circular(4),
+                ),
+              ),
+              const SizedBox(width: 10),
+            ],
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,

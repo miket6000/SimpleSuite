@@ -121,6 +121,7 @@ class MapScreenState extends State<MapScreen>
             longitude: liveRemoteFix?.longitude,
             trackerAltitude: liveRemoteFix?.altitude,
             trackerLabel: provider.displayNameFor(provider.selectedRemoteUID),
+            trackerColor: provider.trackerColorFor(provider.selectedRemoteUID),
             localLatitude: localFix?.latitude,
             localLongitude: localFix?.longitude,
             localAltitude: localFix?.altitude,

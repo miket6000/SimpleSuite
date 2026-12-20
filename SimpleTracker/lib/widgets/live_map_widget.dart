@@ -45,6 +45,12 @@ class LiveMapWidget extends StatefulWidget {
   final double? longitude;
   final double? trackerAltitude;
   final String? trackerLabel;
+
+  /// The selected tracker's assigned colour (the registry's palette id
+  /// resolved), used for its live pin — icon and label box. Null keeps
+  /// the default red; the ground station and the grey lost/unknown pins
+  /// are unaffected.
+  final Color? trackerColor;
   final double? localLatitude;
   final double? localLongitude;
   final double? localAltitude;
@@ -85,6 +91,7 @@ class LiveMapWidget extends StatefulWidget {
     required this.longitude,
     this.trackerAltitude,
     this.trackerLabel,
+    this.trackerColor,
     this.localLatitude,
     this.localLongitude,
     this.localAltitude,
@@ -207,7 +214,9 @@ class _LiveMapWidgetState extends State<LiveMapWidget> {
       if (hasRemote)
         MapMarker.build(
           point: LatLng(widget.latitude!, widget.longitude!),
-          color: Colors.red,
+          // The tracker's assigned colour when it has one; red is the
+          // historical default for an unassigned tracker.
+          color: widget.trackerColor ?? Colors.red,
           label: widget.trackerLabel,
         ),
       // Lost tracker / ground station: grey last-known pins from the
@@ -215,8 +224,7 @@ class _LiveMapWidgetState extends State<LiveMapWidget> {
       // fix arrives again.
       if (hasLastKnownTracker)
         MapMarker.build(
-          point: LatLng(
-              widget.lastKnownTrackerLatitude!,
+          point: LatLng(widget.lastKnownTrackerLatitude!,
               widget.lastKnownTrackerLongitude!),
           color: Colors.grey,
           label: widget.trackerLabel,
