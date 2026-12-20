@@ -57,6 +57,13 @@ final class TileGridView extends StatefulWidget {
   /// Called when the user picks a unit in a tile's long-press menu.
   final void Function(String tileKey, String unitId)? onUnitChanged;
 
+  /// Called when the user long-presses the grid's BLANK space (gaps
+  /// between tiles, padding, free cells) outside edit mode. The
+  /// OverviewScreen enters edit mode from it, mirroring the other
+  /// long-press menus (tracker rows, tiles) instead of a dedicated
+  /// button.
+  final VoidCallback? onBackgroundLongPress;
+
   const TileGridView({
     super.key,
     required this.layout,
@@ -67,6 +74,7 @@ final class TileGridView extends StatefulWidget {
     this.autoScrollBoundsKey,
     this.unitIdOf,
     this.onUnitChanged,
+    this.onBackgroundLongPress,
     this.onLayoutChanged,
   });
 
@@ -236,6 +244,19 @@ class _TileGridViewState extends State<TileGridView> {
     final gridH = _p * 2 + rows * _ch + (rows - 1) * _g;
 
     final children = <Widget>[];
+
+    // Blank-canvas long-press layer, the FIRST stack child: stack
+    // children are hit-tested top-down and every tile card is opaque,
+    // so tile touches never reach this — only genuinely empty grid
+    // space (gaps, padding, free cells) does. Long-pressing blank space
+    // enters edit mode (the old Customise button's entry point).
+    children.add(Positioned.fill(
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        // Not armed in edit mode — you are already editing.
+        onLongPress: widget.editable ? null : widget.onBackgroundLongPress,
+      ),
+    ));
 
     // dashed placeholders for free cells (edit mode)
     if (widget.editable) {

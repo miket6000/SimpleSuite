@@ -8,6 +8,7 @@ import 'package:latlong2/latlong.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../models/gps_fix.dart';
+import '../models/tracker_colors.dart';
 import 'map/bearing_overlay.dart';
 import 'map/info_overlay.dart';
 import 'map/map_center_buttons.dart';
@@ -47,8 +48,9 @@ class LiveMapWidget extends StatefulWidget {
   final String? trackerLabel;
 
   /// The selected tracker's assigned colour (the registry's palette id
-  /// resolved), used for its live pin — icon and label box. Null keeps
-  /// the default red; the ground station and the grey lost/unknown pins
+  /// resolved), used for its live pin — icon, label box and the
+  /// jump-to-tracker button. Null keeps the default ([TrackerColors
+  /// .defaultColor]); the ground station and the grey lost/unknown pins
   /// are unaffected.
   final Color? trackerColor;
   final double? localLatitude;
@@ -203,6 +205,10 @@ class _LiveMapWidgetState extends State<LiveMapWidget> {
           : LatLng(nzraLaunchField.latitude, nzraLaunchField.longitude);
     }
 
+    // Resolve the tracker colour once: the pin and the jump button must
+    // always agree (the default applies when nothing is assigned).
+    final trackerColor = widget.trackerColor ?? TrackerColors.defaultColor;
+
     // Build markers — ground station first (behind), remote tracker last (on top)
     final List<Marker> markers = [
       if (hasLocal)
@@ -214,9 +220,8 @@ class _LiveMapWidgetState extends State<LiveMapWidget> {
       if (hasRemote)
         MapMarker.build(
           point: LatLng(widget.latitude!, widget.longitude!),
-          // The tracker's assigned colour when it has one; red is the
-          // historical default for an unassigned tracker.
-          color: widget.trackerColor ?? Colors.red,
+          // The tracker's assigned colour, or the palette-Red default.
+          color: trackerColor,
           label: widget.trackerLabel,
         ),
       // Lost tracker / ground station: grey last-known pins from the
@@ -336,7 +341,7 @@ class _LiveMapWidgetState extends State<LiveMapWidget> {
             remotePosition: remotePosition,
             localPosition: localPosition,
             stalePosition: stalePosition,
-            trackerColor: widget.trackerColor,
+            trackerColor: trackerColor,
             mapController: _mapController,
           ),
           if (hasRemote && hasLocal)

@@ -186,6 +186,8 @@ void main() {
     await tester.pump();
 
     expect(provider.trackerColorIdFor(uid), isNull);
+    // The chip is always present: unassigned shows the default red.
+    expect(_chip(tester, TrackerColors.defaultColor), findsOneWidget);
     expect(_chip(tester, _green), findsNothing);
 
     await tester.longPress(find.text(uid));
@@ -248,6 +250,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
 
     expect(provider.trackerColorIdFor(uid), isNull);
+    expect(_chip(tester, TrackerColors.defaultColor), findsOneWidget);
     expect(_chip(tester, _green), findsNothing);
   });
 
@@ -273,10 +276,11 @@ void main() {
       await settleMap(tester);
     }
 
-    // Default: the historical red — pin and jump button.
+    // Default: the palette-Red default — pin, chip and jump button.
     await pumpWith(null);
-    expect(_pinColors(tester), [Colors.red]);
-    expect(_trackerJumpButton(tester, Colors.red), findsOneWidget);
+    expect(_pinColors(tester), [TrackerColors.defaultColor]);
+    expect(
+        _trackerJumpButton(tester, TrackerColors.defaultColor), findsOneWidget);
 
     // Assigned: the palette colour on the live pin (icon and label box)
     // and on the jump-to-tracker button.

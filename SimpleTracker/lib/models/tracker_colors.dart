@@ -34,6 +34,11 @@ abstract final class TrackerColors {
     TrackerColorOption('white', 'White', Color(0xFFECEFF1)),
   ];
 
+  /// The colour an unassigned tracker renders with (the palette's Red —
+  /// the chip, pin and jump button always show a colour, and picking
+  /// Red must look exactly like the default).
+  static const Color defaultColor = Color(0xFFE53935);
+
   /// The colour for a stored palette [id], or null when unassigned or
   /// unknown (an id from an older/newer palette stays on the record but
   /// renders as the default — red live pin, grey lost pins).

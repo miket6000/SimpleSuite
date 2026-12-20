@@ -87,6 +87,23 @@ class _OverviewScreenState extends State<OverviewScreen> {
 
   Future<void> unawaitedSave(TileLayout next) => _store.save(next);
 
+  /// Edit-mode entry (long-press on the grid's blank space): freezes
+  /// tab swiping and brings the grid fully into view.
+  void _enterEditMode() {
+    if (_editing) return;
+    setState(() => _editing = true);
+    overviewEditing.value = true; // freeze tab swiping
+    // the page can still scroll normally in edit mode, but bring the
+    // grid fully into view anyway
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final ctx = _gridSectionKey.currentContext;
+      if (ctx != null) {
+        Scrollable.ensureVisible(ctx,
+            duration: const Duration(milliseconds: 300));
+      }
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final provider = Provider.of<TrackerProvider>(context);
@@ -105,37 +122,16 @@ class _OverviewScreenState extends State<OverviewScreen> {
     final sidebar = _buildSidebar(context, provider);
 
     // The grid + QR at their natural sizes (used directly in the narrow
-    // layout and inside the scrollable area on desktop). In edit mode the
-    // toolbar replaces the Customise entry button (which lives BELOW the
-    // grid — field ergonomics).
+    // layout and inside the scrollable area on desktop). Edit mode is
+    // entered by long-pressing the grid's blank space (the grid's own
+    // background layer decides what counts as blank — tile touches are
+    // never intercepted), consistent with the other long-press menus;
+    // while editing the toolbar replaces the blank-canvas gesture.
     final gridSection = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (_editing) _buildEditToolbar(provider),
         _buildScaledGrid(snapshot),
-        if (!_editing)
-          Padding(
-            padding: const EdgeInsets.all(8),
-            child: Align(
-              alignment: Alignment.centerRight,
-              child: OutlinedButton(
-                onPressed: () {
-                  setState(() => _editing = true);
-                  overviewEditing.value = true; // freeze tab swiping
-                  // the page can still scroll normally in edit mode, but
-                  // bring the grid fully into view anyway
-                  WidgetsBinding.instance.addPostFrameCallback((_) {
-                    final ctx = _gridSectionKey.currentContext;
-                    if (ctx != null) {
-                      Scrollable.ensureVisible(ctx,
-                          duration: const Duration(milliseconds: 300));
-                    }
-                  });
-                },
-                child: const Text('Customise'),
-              ),
-            ),
-          ),
         // QR lives on the map screen in the Java reference; keep the
         // overview QR too (Flutter-native extra) fed by the remote fix.
         Padding(
@@ -218,6 +214,7 @@ class _OverviewScreenState extends State<OverviewScreen> {
         onLayoutChanged: _layoutChanged,
         unitIdOf: (tileKey) => _unitIds[tileKey],
         onUnitChanged: _unitChanged,
+        onBackgroundLongPress: _enterEditMode,
       );
     });
   }
@@ -416,7 +413,10 @@ class _OverviewScreenState extends State<OverviewScreen> {
                 return _DeviceRow(
                   displayName:
                       provider.displayNameFor(device.uid) ?? device.uid,
-                  chipColor: provider.trackerColorFor(device.uid),
+                  // The chip is always present: an unassigned tracker
+                  // shows the default (palette Red), matching its pin.
+                  chipColor: provider.trackerColorFor(device.uid) ??
+                      TrackerColors.defaultColor,
                   rssi: device.rssi,
                   channelLabel: device.channelLabel,
                   listened: isListened,
@@ -554,8 +554,8 @@ final class _DeviceRow extends StatelessWidget {
   final int rssi;
   final String channelLabel;
 
-  /// The tracker's assigned colour, or null when it has none — the chip
-  /// is only rendered for a colour actually assigned.
+  /// The tracker's assigned colour (always non-null at the call site —
+  /// the chip renders the default when nothing is assigned).
   final Color? chipColor;
 
   /// This row is the tracker the app is (or is about to be) listening to.
@@ -593,7 +593,8 @@ final class _DeviceRow extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           child: Row(children: [
             // The tracker's colour chip: a rounded square left of the
-            // row content, rendered only when a colour is assigned.
+            // row content, always present (the default colour until a
+            // colour is assigned).
             if (chipColor != null) ...[
               Container(
                 width: 14,
