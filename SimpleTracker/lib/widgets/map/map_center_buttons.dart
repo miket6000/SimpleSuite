@@ -11,12 +11,17 @@ class MapCenterButtons extends StatelessWidget {
   final LatLng? stalePosition;
   final MapController mapController;
 
+  /// The selected tracker's assigned colour — the tracker jump button
+  /// follows the pin. Null keeps the default red.
+  final Color? trackerColor;
+
   const MapCenterButtons({
     super.key,
     this.remotePosition,
     this.localPosition,
     this.stalePosition,
     required this.mapController,
+    this.trackerColor,
   });
 
   @override
@@ -32,7 +37,7 @@ class MapCenterButtons extends StatelessWidget {
               onPressed: () {
                 mapController.move(remotePosition!, mapController.camera.zoom);
               },
-              backgroundColor: Colors.red,
+              backgroundColor: trackerColor ?? Colors.red,
               child:
                   const Icon(Icons.location_on, color: Colors.white, size: 20),
             ),

@@ -336,6 +336,7 @@ class _LiveMapWidgetState extends State<LiveMapWidget> {
             remotePosition: remotePosition,
             localPosition: localPosition,
             stalePosition: stalePosition,
+            trackerColor: widget.trackerColor,
             mapController: _mapController,
           ),
           if (hasRemote && hasLocal)

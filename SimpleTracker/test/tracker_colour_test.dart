@@ -273,13 +273,16 @@ void main() {
       await settleMap(tester);
     }
 
-    // Default: the historical red.
+    // Default: the historical red — pin and jump button.
     await pumpWith(null);
     expect(_pinColors(tester), [Colors.red]);
+    expect(_trackerJumpButton(tester, Colors.red), findsOneWidget);
 
-    // Assigned: the palette colour on the live pin (icon and label box).
+    // Assigned: the palette colour on the live pin (icon and label box)
+    // and on the jump-to-tracker button.
     await pumpWith(_green);
     expect(_pinColors(tester), [_green]);
+    expect(_trackerJumpButton(tester, _green), findsOneWidget);
 
     // Ground station and grey lost pins are untouched by this feature:
     // a last-known-only view stays grey even with a colour assigned.
@@ -311,6 +314,14 @@ Finder _chip(WidgetTester tester, Color color) => find.byWidgetPredicate(
           w is Container &&
           w.constraints?.maxWidth == 14 &&
           (w.decoration as BoxDecoration?)?.color == color,
+    );
+
+/// The jump-to-tracker FAB with the given background colour. It only
+/// exists with a live tracker fix; the ground-station (blue) and stale
+/// (grey) buttons are separate widgets.
+Finder _trackerJumpButton(WidgetTester tester, Color color) =>
+    find.byWidgetPredicate(
+      (w) => w is FloatingActionButton && w.backgroundColor == color,
     );
 
 /// The colours of every rendered location pin, in layer order. The map's
