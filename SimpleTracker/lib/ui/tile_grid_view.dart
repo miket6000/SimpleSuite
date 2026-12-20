@@ -57,12 +57,11 @@ final class TileGridView extends StatefulWidget {
   /// Called when the user picks a unit in a tile's long-press menu.
   final void Function(String tileKey, String unitId)? onUnitChanged;
 
-  /// Called when the user long-presses the grid's BLANK space (gaps
-  /// between tiles, padding, free cells) outside edit mode. The
-  /// OverviewScreen enters edit mode from it, mirroring the other
-  /// long-press menus (tracker rows, tiles) instead of a dedicated
-  /// button.
-  final VoidCallback? onBackgroundLongPress;
+  /// Called when the user picks "Rearrange Tiles" in a tile's
+  /// long-press menu. The OverviewScreen enters edit mode from it, so
+  /// every tile is a large long-press target for the entry (the menu
+  /// also carries the unit choices where a tile has them).
+  final VoidCallback? onEditRequested;
 
   const TileGridView({
     super.key,
@@ -74,7 +73,7 @@ final class TileGridView extends StatefulWidget {
     this.autoScrollBoundsKey,
     this.unitIdOf,
     this.onUnitChanged,
-    this.onBackgroundLongPress,
+    this.onEditRequested,
     this.onLayoutChanged,
   });
 
@@ -99,6 +98,10 @@ final class TileGridView extends StatefulWidget {
 }
 
 class _TileGridViewState extends State<TileGridView> {
+  /// Sentinel returned by the tile menu's "Rearrange Tiles" action
+  /// (unit values are plain unit ids like 'm' / 'ft', never this).
+  static const String _rearrangeAction = '⇄ rearrange';
+
   final FocusNode _focusNode = FocusNode();
 
   // drag-move state
@@ -244,19 +247,6 @@ class _TileGridViewState extends State<TileGridView> {
     final gridH = _p * 2 + rows * _ch + (rows - 1) * _g;
 
     final children = <Widget>[];
-
-    // Blank-canvas long-press layer, the FIRST stack child: stack
-    // children are hit-tested top-down and every tile card is opaque,
-    // so tile touches never reach this — only genuinely empty grid
-    // space (gaps, padding, free cells) does. Long-pressing blank space
-    // enters edit mode (the old Customise button's entry point).
-    children.add(Positioned.fill(
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        // Not armed in edit mode — you are already editing.
-        onLongPress: widget.editable ? null : widget.onBackgroundLongPress,
-      ),
-    ));
 
     // dashed placeholders for free cells (edit mode)
     if (widget.editable) {
@@ -452,12 +442,14 @@ class _TileGridViewState extends State<TileGridView> {
                 widget.editable && _dragKey == tp.key ? _gestureCancel : () {};
             instance.shouldClaim =
                 (global) => !_overlayControlsContain(tp, global);
-            // Long-press unit menu: armed ONLY in non-edit mode and only
-            // when the tile has unit alternatives — in edit mode the
-            // hold is the drag pick-up and must stay that way.
-            instance.holdOpensMenu = !widget.editable && spec.units.isNotEmpty;
+            // Long-press menu: armed in NON-edit mode on EVERY tile —
+            // the unit alternatives where the tile has them, always
+            // followed by the Rearrange Tiles action (the edit-mode
+            // entry, replacing the old Customise button). In edit mode
+            // the hold is the drag pick-up and must stay that way.
+            instance.holdOpensMenu = !widget.editable;
             instance.onHold =
-                instance.holdOpensMenu ? (_) => _showUnitMenu(tp, spec) : null;
+                instance.holdOpensMenu ? (_) => _showTileMenu(tp, spec) : null;
           },
         ),
       },
@@ -518,15 +510,17 @@ class _TileGridViewState extends State<TileGridView> {
     setState(_cancelGesture);
   }
 
-  /// The tile's long-press unit chooser (non-edit mode; armed by
-  /// [TileDragGestureRecognizer.holdOpensMenu]). Shows the catalog's
-  /// unit alternatives with the current choice ticked; picking one
-  /// reports it to the owner, which persists it per tile key.
-  Future<void> _showUnitMenu(TilePlacement tp, TileCatalog spec) async {
+  /// The tile's long-press menu (non-edit mode; armed by
+  /// [TileDragGestureRecognizer.holdOpensMenu]). Every tile gets one:
+  /// the catalog's unit alternatives with the current choice ticked,
+  /// then the Rearrange Tiles action at the bottom, which reports the
+  /// edit request to the owner. Picking a unit persists it per tile
+  /// key.
+  Future<void> _showTileMenu(TilePlacement tp, TileCatalog spec) async {
     final current = widget.unitIdOf?.call(tp.key);
     final chosen = await showMenuSheet<String>(
       context: context,
-      title: '${spec.title} — units',
+      title: '${spec.title} — options',
       items: [
         for (final u in spec.units)
           MenuSheetItem<String>(
@@ -535,9 +529,16 @@ class _TileGridViewState extends State<TileGridView> {
             selected: u.id == current,
             trailing: u.symbol,
           ),
+        const MenuSheetItem<String>(
+          _rearrangeAction,
+          'Rearrange Tiles',
+          icon: Icons.dashboard_customize_outlined,
+        ),
       ],
     );
-    if (chosen != null && chosen != current) {
+    if (chosen == _rearrangeAction) {
+      widget.onEditRequested?.call();
+    } else if (chosen != null && chosen != current) {
       widget.onUnitChanged?.call(tp.key, chosen);
     }
   }

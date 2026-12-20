@@ -87,7 +87,7 @@ class _OverviewScreenState extends State<OverviewScreen> {
 
   Future<void> unawaitedSave(TileLayout next) => _store.save(next);
 
-  /// Edit-mode entry (long-press on the grid's blank space): freezes
+  /// Edit-mode entry (the tile menu's Rearrange Tiles action): freezes
   /// tab swiping and brings the grid fully into view.
   void _enterEditMode() {
     if (_editing) return;
@@ -123,10 +123,9 @@ class _OverviewScreenState extends State<OverviewScreen> {
 
     // The grid + QR at their natural sizes (used directly in the narrow
     // layout and inside the scrollable area on desktop). Edit mode is
-    // entered by long-pressing the grid's blank space (the grid's own
-    // background layer decides what counts as blank — tile touches are
-    // never intercepted), consistent with the other long-press menus;
-    // while editing the toolbar replaces the blank-canvas gesture.
+    // entered from any tile's long-press menu ("Rearrange Tiles" at the
+    // bottom) — consistent with the other long-press menus; while
+    // editing the toolbar replaces the tile menus.
     final gridSection = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -214,7 +213,7 @@ class _OverviewScreenState extends State<OverviewScreen> {
         onLayoutChanged: _layoutChanged,
         unitIdOf: (tileKey) => _unitIds[tileKey],
         onUnitChanged: _unitChanged,
-        onBackgroundLongPress: _enterEditMode,
+        onEditRequested: _enterEditMode,
       );
     });
   }
